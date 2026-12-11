@@ -18,7 +18,7 @@ SETTINGS_FILE = "taskodel.ini"
 DEFAULT_STRATEGY = "folders"
 BOARD_KEYS = ("project", "strategy", "rules", "logs", "branch", "remote")
 ACCOUNT_KEYS = ("claude_token", "codex_home")
-ROLE_KEYS = ("title", "deps_reached", "needs_section", "default", "preset.<имя>", "quota_below", "quota_switch_to")
+ROLE_KEYS = ("title", "deps_reached", "needs_section", "default", "preset.<name>", "quota_below", "quota_switch_to")
 #: Words a role key may not be: the places of the board and the options of ``bin/taskodel``.
 RESERVED_ROLE_KEYS = ("backlog", "done", "root", "project", "interval", "once", "help")
 PROJECT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -161,7 +161,7 @@ def _role(key: str, number: int, given: Mapping[str, str]) -> Role:
     if not ROLE_KEY.fullmatch(key) or key in RESERVED_ROLE_KEYS:
         raise SettingsError(f"{SETTINGS_FILE}: [{section}] — ключ роли: латинская строчная буква, затем буквы, "
                             f"цифры и _; слова доски ({', '.join(RESERVED_ROLE_KEYS)}) не годятся")
-    fixed = tuple(name for name in ROLE_KEYS if name != "preset.<имя>")
+    fixed = tuple(name for name in ROLE_KEYS if name != "preset.<name>")
     for name in given:
         if name not in fixed and not (name.startswith(PRESET_PREFIX) and len(name) > len(PRESET_PREFIX)):
             raise _fail(section, name, "лишний ключ")

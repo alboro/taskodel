@@ -1,48 +1,56 @@
-# Таскодел
+# Taskodel
 
-Доска задач и демон при ней. Задача — файл в папке; папка говорит, чья сейчас
-очередь. Раз в минуту демон смотрит на доску и, если никто не работает, запускает
-на следующей задаче свежего агента — Claude Code или Codex — в роли, которой эта
-задача ждёт: планировщик, реализатор, ревьюер или любая другая. Роли, их порядок,
-кто их играет и откуда берутся задачи — настройка проекта, а не код.
+A task board and a daemon for it. A task is a file in a folder; the folder says whose
+turn it is. Once a minute the daemon looks at the board and, if nobody is working,
+starts a fresh agent (Claude Code or Codex) on the next task, in the role that task is
+waiting for: planner, implementer, reviewer or any other. The roles, their order, who
+plays them and where the tasks come from are the project's settings, not code.
 
-Код написан агентами под руководством владельца — честный вайб-код. Он стремится
-быть простым и понятным со стороны: стандартная библиотека Python, без зависимостей,
-модули короче четырёхсот строк.
+The code was written by agents under the owner's direction: honest vibe code. It tries
+to stay plain and readable from the outside: Python's standard library, no
+dependencies, modules under four hundred lines.
 
-## Что нужно
+**Language.** For now Taskodel speaks Russian: the short prompt it gives an agent, the
+task lines it reads (`**Зависит от:**`, `**Ждёт владельца:**`, `**Приоритет:**`) and the
+output of its commands. The example rules in `examples/rules.md` are in Russian to
+match.
 
-- macOS: демон держит `launchd`, секрет лежит в связке ключей, на время прогона
-  Mac не засыпает (`caffeinate`).
-- Python 3.9 или новее; хватает системного `/usr/bin/python3`. Сторонних библиотек нет;
-  `pytest` нужен только для тестов самого Таскодела.
-- CLI Claude Code и/или Codex — те, на которых играют роли проекта.
+## Requirements
 
-## Как подключить проект
+- macOS: `launchd` keeps the daemon running, the secret lives in the keychain, and the
+  Mac does not sleep while a run is going (`caffeinate`).
+- Python 3.9 or newer; the system `/usr/bin/python3` is enough. No third-party
+  libraries; `pytest` is needed only for Taskodel's own tests.
+- The Claude Code and/or Codex CLI: whichever plays the project's roles.
 
-Таскодел живёт в своей папке и ничего не ставит: проект зовёт его по пути. Один клон
-служит всем проектам сразу, у каждого проекта свой демон, свои журналы и свой аккаунт.
+## Adding a project
 
-1. Склонируйте Таскодел рядом с проектами, например в `~/PhpstormProjects/taskodel`.
-2. Скопируйте `examples/taskodel.ini` в корень проекта и поправьте: имя проекта,
-   роли, варианты, папки. Каждый ключ описан ниже и в комментариях примера.
-3. Скопируйте `examples/rules.md` туда, где `taskodel.ini` ждёт правила (ключ `rules`),
-   и перепишите под проект. Правила целиком принадлежат проекту: прогон читает их
-   внутри своего репозитория.
-4. `python3 ~/PhpstormProjects/taskodel/bin/taskodel init --project <папка проекта>` —
-   проверит настройку и попросит стратегию создать свою структуру: «папки» создают
-   папки из `[folders]` с `.gitkeep`.
-5. Добавьте папку журналов (`logs`) в `.gitignore` проекта. Сам `taskodel.ini` держать
-   в git или нет — решает проект; Таскодел работает в обоих случаях.
-6. Если у какой-нибудь роли есть вариант на Claude: из папки проекта
-   `~/PhpstormProjects/taskodel/bin/taskodel pin` — вставить токен из `claude setup-token`
-   (ввод не виден). Если на Codex: `~/PhpstormProjects/taskodel/bin/taskodel codex-login` —
-   войти в ChatGPT в отдельном профиле доски.
-7. `~/PhpstormProjects/taskodel/bin/taskodel status` — что видит доска; с `start` вместо
-   `status` — включить демон. Таскодел не устанавливается, поэтому и его подсказки
-   называют команду полным путём.
+Taskodel lives in its own folder and installs nothing: a project calls it by its path.
+One clone serves every project at once; each project has its own daemon, its own logs
+and its own account.
 
-Команды проекта — его собственные. Например, `Makefile`:
+1. Clone Taskodel next to your projects, for example into `~/PhpstormProjects/taskodel`.
+2. Copy `examples/taskodel.ini` into the project's root and edit it: the project's
+   name, roles, presets, folders. Every key is described below and in the example's
+   comments.
+3. Copy `examples/rules.md` to where `taskodel.ini` expects the rules (the `rules` key)
+   and rewrite it for the project. The rules belong to the project entirely: a run
+   reads them inside its own repository.
+4. `python3 ~/PhpstormProjects/taskodel/bin/taskodel init --project <project folder>`
+   checks the settings and asks the strategy to make its structure: the folders
+   strategy creates the folders of `[folders]`, each with a `.gitkeep`.
+5. Add the logs folder (`logs`) to the project's `.gitignore`. Whether `taskodel.ini`
+   itself goes into git is the project's choice; Taskodel works either way.
+6. If any role has a Claude preset: from the project's folder, run
+   `~/PhpstormProjects/taskodel/bin/taskodel pin` and paste a token from
+   `claude setup-token` (the input is hidden). If any role has a Codex preset:
+   `~/PhpstormProjects/taskodel/bin/taskodel codex-login` signs in to ChatGPT in the
+   board's own profile.
+7. `~/PhpstormProjects/taskodel/bin/taskodel status` shows what the board sees; `start`
+   in place of `status` switches the daemon on. Taskodel is not installed, so its hints
+   name a command by its full path too.
+
+A project's commands are its own. A `Makefile`, for example:
 
 ```make
 TASKODEL ?= $(HOME)/PhpstormProjects/taskodel
@@ -58,196 +66,210 @@ board-stop:
 	@$(BOARD) stop
 ```
 
-Тогда `make board-start realizator=codex` включит демон с вариантом `codex` для роли
-`realizator`: переменная make попадает в окружение, и Таскодел читает её как
-`--realizator=codex`. Выбор переживает перезапуск: он записан в задание launchd.
-Следующий `make board-start` без переменных вернёт варианты по умолчанию.
+Then `make board-start realizator=codex` switches the daemon on with the `codex` preset
+for the `realizator` role: a make variable reaches the environment, and Taskodel reads
+it as `--realizator=codex`. The choice survives a restart, since it is written into the
+launchd job. The next `make board-start` without variables brings the defaults back.
 
-## Команды
+## Commands
 
-`python3 bin/taskodel <команда> [--project ПАПКА]`; без `--project` проектом считается
-текущая папка, без команды — `run`.
+`python3 bin/taskodel <command> [--project DIR]`. Without `--project` the project is the
+current folder; without a command, it is `run`.
 
-| Команда | Что делает |
+| Command | What it does |
 |---|---|
-| `status` | чем занят демон, что дальше по очереди, что ждёт владельца, что не запушено |
-| `check` | полна ли настройка: файлы правил на месте, у каждой роли, которую запускает демон, есть раздел правил |
-| `init` | `check` плюс: просит стратегию создать её структуру (для «папок» — папки с `.gitkeep`); созданное не перезаписывает |
-| `start` | `check`, затем включить демон через launchd: он поднимается после сбоя и при входе в систему |
-| `stop` | выключить до следующего `start`; уже начатый прогон доработает |
-| `run` | демон в этом окне, до Ctrl-C; `--once` — одна задача, дождаться её прогона; `--interval N` — секунд между проверками доски (60) |
-| `pin` | записать токен Claude в связку ключей |
-| `codex-login` | войти в ChatGPT в профиле Codex доски |
+| `status` | what the daemon is busy with, what comes next, what waits for the owner, what is not pushed |
+| `check` | whether the settings are complete: the rules files are there, and each role the daemon runs has its section in the rules |
+| `init` | `check`, and then asks the strategy to make its structure (for folders: the folders, each with a `.gitkeep`); never overwrites what is there |
+| `start` | `check`, then switch the daemon on in launchd: it comes back after a crash and at login |
+| `stop` | switch it off until the next `start`; a run already started finishes |
+| `run` | the daemon in this terminal, until Ctrl-C; `--once`: one task, wait for its run; `--interval N`: seconds between looks at the board (60) |
+| `pin` | store the Claude token in the keychain |
+| `codex-login` | sign in to ChatGPT in the board's Codex profile |
 
-У каждой роли, которую запускает демон, есть опция по её ключу: `--planner=codex` —
-вариант, которым играть роль в этот раз. У роли человека опции нет. Опцию можно
-задать и переменной окружения с именем роли.
+Each role the daemon runs has an option named after its key: `--planner=codex` is the
+preset to play the role with this time. A role a person plays has no option. The option
+can also be given as an environment variable named after the role.
 
 ## `taskodel.ini`
 
-Один файл в корне проекта. Читается стандартным INI без интерполяции и без
-комментариев в конце строки: комментарий — только своей строкой. Любой лишний
-раздел или ключ — ошибка с его именем: опечатка не молчит. Секретов в файле нет,
-только название места, где секрет лежит.
+One file in the project's root. It is read as plain INI, with no interpolation and no
+end-of-line comments: a comment goes on a line of its own. An unknown section or key is
+an error that names it, so a typo never goes unnoticed. The file holds no secrets, only
+the name of the place where a secret lives.
 
 ### `[board]`
 
-| Ключ | Смысл | Обязателен |
+| Key | Meaning | Required |
 |---|---|---|
-| `project` | имя проекта: метка launchd `local.<project>.board-daemon`, первая строка `status`; латинские буквы, цифры, `.`, `_`, `-` | да |
-| `strategy` | откуда берутся задачи: `folders` или путь к своему файлу `.py` от корня проекта | нет, по умолчанию `folders` |
-| `rules` | файлы правил, которые читает прогон, через запятую, от корня проекта | да |
-| `logs` | журналы прогонов, состояние демона и замки; от корня проекта, `~` раскрывается | да |
-| `branch` | ветка, по которой `status` считает «Не запушено» | да |
-| `remote` | remote для того же | да |
+| `project` | the project's name: the launchd label `local.<project>.board-daemon`, the first line of `status`; Latin letters, digits, `.`, `_`, `-` | yes |
+| `strategy` | where the tasks come from: `folders`, or the path of the project's own `.py` file from the project's root | no, `folders` by default |
+| `rules` | the rules files a run reads, comma-separated, from the project's root | yes |
+| `logs` | run logs, the daemon's state and its locks; from the project's root, `~` is expanded | yes |
+| `branch` | the branch on which `status` counts unpushed commits | yes |
+| `remote` | the remote for the same | yes |
 
 ### `[accounts]`
 
-| Ключ | Смысл | Обязателен |
+| Key | Meaning | Required |
 |---|---|---|
-| `claude_token` | где лежит токен Claude: `keychain:<элемент связки ключей>` или `env:<ПЕРЕМЕННАЯ>` (машина без связки ключей) | если у какой-нибудь роли есть вариант на Claude |
-| `codex_home` | отдельный профиль Codex доски, путь с `~` или абсолютный | если у какой-нибудь роли есть вариант на Codex |
+| `claude_token` | where the Claude token lives: `keychain:<keychain item>` or `env:<VARIABLE>` (a machine without a keychain) | if any role has a Claude preset |
+| `codex_home` | the board's own Codex profile: a path, absolute or with `~` | if any role has a Codex preset |
 
-Раннера, которого нет в ролях, нет и в `[accounts]`: `status` о нём молчит, вход не
-нужен. Токен в файл не пишут: строка, не похожая на ссылку, — ошибка, и сам текст
-в сообщении не повторяется.
+A runner that no role uses has no entry in `[accounts]`: `status` says nothing about it
+and no sign-in is needed. A token is never written into the file: a value that does not
+look like a reference is an error, and the message does not repeat the value.
 
-### `[role.<ключ>]`
+### `[role.<key>]`
 
-Роли идут в порядке файла: место роли — её номер. Ключ роли — латинская строчная
-буква, затем буквы, цифры и `_`; слова доски (`backlog`, `done`, `root`) и опции
-команды (`project`, `interval`, `once`, `help`) не годятся.
+Roles go in the order of the file: a role's place is its number. A role key is a
+lowercase Latin letter followed by letters, digits and `_`; the board's words
+(`backlog`, `done`, `root`) and the command's options (`project`, `interval`, `once`,
+`help`) are not allowed.
 
-| Ключ | Смысл | Обязателен |
+| Key | Meaning | Required |
 |---|---|---|
-| `title` | название роли: так её называет демон агенту; из него и номера роли получается заголовок раздела правил «2. Планировщик» | да |
-| `deps_reached` | где уже должны быть задачи из «Зависит от», чтобы роль взяла задачу: ключ роли (хотя бы там) или `done`; нет ключа — зависимости не проверяются | нет |
-| `needs_section` | раздел, без которого роль задачу не берёт: заголовок без `## ` (`Технический план` — раздел `## Технический план`) | нет |
-| `default` | вариант по умолчанию; есть тогда и только тогда, когда есть варианты | если есть `preset.*` |
-| `preset.<имя>` | вариант: `<раннер> <модель> <усилие>`, раннер — `claude` или `codex`. Нет ни одного варианта — роль играет человек, демон её не запускает | нет |
-| `quota_below` | процент: ниже него остатка пятичасового окна Claude роль играет на Codex | нет, только вместе с `quota_switch_to` |
-| `quota_switch_to` | вариант Codex этой же роли, на который переходить | нет, только вместе с `quota_below` |
+| `title` | the role's name: what the daemon calls the role to the agent; with the role's number it makes the heading of the role's section in the rules, such as «2. Планировщик» | yes |
+| `deps_reached` | where the tasks named in «Зависит от» (depends on) must already be for the role to take a task: a role key (that role or a later one) or `done`; no key, no dependency check | no |
+| `needs_section` | the section without which the role does not take a task: its heading without `## ` (`Технический план` stands for the section `## Технический план`) | no |
+| `default` | the default preset; present exactly when there are presets | if there are `preset.*` keys |
+| `preset.<name>` | a preset: `<runner> <model> <effort>`, where the runner is `claude` or `codex`. A role without presets is played by a person: the daemon never runs it | no |
+| `quota_below` | a percentage: when less than this is left of Claude's five-hour window, the role plays on Codex | no, only together with `quota_switch_to` |
+| `quota_switch_to` | the Codex preset of the same role to switch to | no, only together with `quota_below` |
 
-### Раздел стратегии `[folders]`
+### The strategy's section: `[folders]`
 
-Называется так же, как значение `strategy`. У стратегии «папки» ключи такие:
+It is named after the value of `strategy`. The folders strategy has these keys:
 
-| Ключ | Смысл |
+| Key | Meaning |
 |---|---|
-| `root` | корень доски, от корня проекта |
-| `backlog` | папка отложенного, внутри `root` |
-| `done` | папка готового, внутри `root`; её подпапки тоже считаются готовым |
-| `<ключ роли>` | папка роли, внутри `root`; `.` — сам `root` |
+| `root` | the board's root, from the project's root |
+| `backlog` | the folder of postponed tasks, inside `root` |
+| `done` | the folder of finished tasks, inside `root`; its subfolders count as finished too |
+| `<role key>` | the role's folder, inside `root`; `.` is `root` itself |
 
-Папки не повторяются. Папок, которых нет в разделе, для Таскодела нет: задача в
-такой папке не существует для очереди и для зависимостей.
+No two places share a folder. A folder not named in the section does not exist for
+Taskodel: a task in it is invisible to the queue and to dependencies.
 
-## Стратегия «папки»
+## The folders strategy
 
-Задача — файл `<номер>-<имя>.md` в папке роли. Сырая задача — `<имя>.md` без номера,
-которую человек положил прямо в папку роли: она берётся первой, а номер ей даёт тот,
-кто переносит её дальше. `README.md` и любые файлы не `.md` — не задачи.
+A task is a file `<number>-<name>.md` in a role's folder. A raw task is a `<name>.md`
+without a number that a person put straight into a role's folder: it is taken first,
+and whoever moves it on gives it a number. `README.md` and files other than `.md` are
+not tasks.
 
-Строки задачи читаются между заголовком и первым разделом `## `:
+A task's lines are read between its title and its first `## ` section:
 
 ```
-# 12. Что должно получиться
+# 12. What should come out
 
-**Зависит от:** 7, 9 (пояснение после номеров).
+**Зависит от:** 7, 9 (a note after the numbers).
 
-**Ждёт владельца:** что именно.
+**Ждёт владельца:** what exactly.
 
-**Приоритет:** вне порядка — слова владельца.
+**Приоритет:** out of turn, in the owner's words.
 ```
 
-- «Зависит от» — номера до первой скобки или точки; `—` — нет зависимостей.
-- «Ждёт владельца» — абзац до пустой строки. Пока строка есть, очередь задачу не берёт;
-  `status` показывает такие задачи отдельным списком.
-- «Приоритет» — задача поднята: берётся раньше остальных.
-- Раздел `## <заголовок>` — для `needs_section`: после заголовка пробел или конец строки.
+- «Зависит от» (depends on): the numbers up to the first bracket or full stop; `—` means
+  no dependencies.
+- «Ждёт владельца» (waits for the owner): the paragraph up to a blank line. While the
+  line is there, the queue does not take the task; `status` lists such tasks apart.
+- «Приоритет» (priority): the task is raised and taken before the others.
+- A `## <heading>` section, for `needs_section`: the heading is followed by a space or
+  the end of the line.
 
-Роль берёт первую по порядку задачу, которая не ждёт владельца, не пропущена (ниже),
-имеет нужный раздел и чьи зависимости дошли до `deps_reached`. Порядок: сырая,
-поднятые, остальные по номеру. Между ролями — та, что стоит на доске позже, раньше.
+A role takes the first task in order that does not wait for the owner, is not skipped
+(see below), has the section it needs, and whose dependencies have reached
+`deps_reached`. The order: raw, raised, then the rest by number. Between roles, the one
+standing later on the board goes first.
 
-## Своя стратегия проекта
+## A project's own strategy
 
-Задачи могут лежать не в папках — в трекере, на доске в сети. Тогда в `[board]`
-пишут `strategy = <путь к файлу .py>`, а в разделе, названном тем же путём, —
-настройку стратегии (любые ключи, Таскодел их не читает). Файл определяет функцию `make_strategy`:
+Tasks may live somewhere other than folders: in a tracker, on an online board. Then
+`[board]` says `strategy = <path to a .py file>`, and a section named after that same
+path holds the strategy's settings (any keys; Taskodel does not read them). The file
+defines a function `make_strategy`:
 
 ```python
 def make_strategy(settings, project_dir, roles): ...
 ```
 
-`settings` — ключи раздела стратегии (словарь строк), `project_dir` — корень проекта,
-`roles` — ключи ролей по порядку доски. Она возвращает объект с пятью ответами; наследовать
-класс Таскодела не нужно, проверяются только имена:
+`settings` is the keys of the strategy's section (a dictionary of strings),
+`project_dir` the project's root, `roles` the role keys in board order. It returns an
+object with five answers; it need not subclass anything of Taskodel's, only the names
+are checked:
 
-| Ответ | Вызов | Что отвечает |
+| Answer | Call | What it answers |
 |---|---|---|
-| `tasks` | `tasks(role)` | список `taskodel.strategy.Task` роли в том порядке, в каком она их берёт; ждущие владельца тоже |
-| `where` | `where(number)` | где задача с этим номером: ключ роли, `backlog`, `done` или `None` |
-| `has_section` | `has_section(task, title)` | есть ли в задаче раздел с таким заголовком |
-| `fingerprint` | `fingerprint(key)` | строка, меняющаяся с любой правкой задачи и с её переездом; `None` — задачи с этим ключом больше нет. По другому отпечатку в конце прогона демон узнаёт, что задача сдвинулась |
-| `locator` | `locator(task)` | что получает агент как «твоя задача» (путь, ссылка, ключ) |
+| `tasks` | `tasks(role)` | the role's list of `taskodel.strategy.Task`, in the order the role takes them; those waiting for the owner too |
+| `where` | `where(number)` | where the task with this number is: a role key, `backlog`, `done`, or `None` |
+| `has_section` | `has_section(task, title)` | whether the task has a section with this heading |
+| `fingerprint` | `fingerprint(key)` | a string that changes with every edit of the task and with its move; `None` means there is no task under this key any more. A different fingerprint at the end of a run is how the daemon learns the task moved on |
+| `locator` | `locator(task)` | what the agent gets as «your task» (a path, a link, a key) |
 
-`Task` — поля `key` (ключ задачи на её нынешнем месте: у «папок» — путь к файлу), `label` (номер или имя
-сырой задачи), `number` (или `None`), `place` (где лежит: для `status` и имени журнала),
-`name` (как называть задачу в `status`), `owner_wait`, `raised`, `depends_on`.
+`Task` has the fields `key` (the task's key where it lies now: for folders, the file's
+path), `label` (the number, or the name of a raw task), `number` (or `None`), `place`
+(where it lies: for `status` and for the name of a run's log), `name` (how `status`
+calls the task), `owner_wait`, `raised`, `depends_on`.
 
-Необязательный шестой ответ `prepare` (вызов `prepare()`) создаёт то, где стратегия хранит задачи, и
-возвращает список созданного; его вызывает `init`. Нет метода — `init` ничего не создаёт.
+An optional sixth answer, `prepare` (called as `prepare()`), makes the place where the
+strategy keeps its tasks and returns a list of what it made; `init` calls it. Without
+the method, `init` makes nothing.
 
-Не отвечает стратегия на что-нибудь — `check` и любая команда назовут, на что именно.
-Стратегия — код на языке Таскодела: при порте на другой язык её пишут заново, а
-`taskodel.ini` остаётся прежним.
+When a strategy lacks an answer, `check` and every other command name the missing one.
+A strategy is code in Taskodel's language: a port to another language rewrites it,
+while `taskodel.ini` stays the same.
 
-## Как работает демон
+## How the daemon works
 
-- **Очередь.** Раз в `--interval` секунд, если прогона нет, демон берёт первую задачу
-  ближайшей к концу доски роли и запускает на ней нового агента. Агент получает короткое
-  задание: «ты — <роль>, колонка <место>, прочти файлы правил, общие и раздел своей
-  роли, твоя задача — <locator>, другие не бери». Всё остальное он берёт из правил.
-- **Один прогон на проект.** Прогон держит замок (`flock`) в папке журналов до своего
-  конца, даже если демон остановлен или перезапущен. Разные проекты идут параллельно и
-  независимо; общей очереди и общего состояния нет. Подписка Claude у них, скорее
-  всего, одна: два прогона сразу тратят её окно вдвое быстрее.
-- **Не гоняет по кругу.** Если после прогона отпечаток задачи (`fingerprint`) не изменился,
-  задача пропускается, пока её не изменит кто-нибудь. Это переживает перезапуск
+- **The queue.** Every `--interval` seconds, if no run is going, the daemon takes the
+  first task of the role nearest to the end of the board and starts a new agent on it.
+  The agent gets a short assignment: you are <role>, column <place>, read the rules
+  files, the common part and your role's section, your task is <locator>, take no
+  other. Everything else it learns from the rules.
+- **One run per project.** A run holds a lock (`flock`) in the logs folder until it
+  ends, even if the daemon is stopped or restarted. Different projects run side by side
+  and independently: no shared queue, no shared state. They most likely share one
+  Claude subscription, so two runs at once spend its window twice as fast.
+- **No running in circles.** If a task's fingerprint (`fingerprint`) is the same after
+  its run, the task is skipped until somebody changes it. This survives a restart
   (`state.json`).
-- **Лимит Claude.** Прогон, упёршийся в лимит подписки, задачу не портит: очередь Claude
-  ждёт сброса окна. У роли с `quota_below` и `quota_switch_to` перед запуском делается
-  короткий запрос к Claude: остатка меньше порога, или пятичасовое окно исчерпано, —
-  роль играет вариант Codex. Не сообщил Claude остаток — играет выбранный вариант.
-- **Раннер недоступен** (нет токена, нет входа в Codex, нет CLI) — его задачи ждут, а
-  задачи других раннеров идут; `status` пишет причину.
-- **Аккаунты.** Claude идёт под токеном проекта; входы сильнее токена
-  (`ANTHROPIC_API_KEY` и подобные) из окружения прогона убираются. Codex — в своём
-  профиле `codex_home`, вход по ключу API не принимается.
-- **Права.** Claude работает с `--permission-mode auto`, Codex — с `--approve-for-me`.
-- **Стиль вывода Claude** — `default`, а не поясняющий: блоки без читателя тратят лимит.
-- **Mac не засыпает** пока идёт прогон.
-- **Журналы.** `<logs>/<время>-<место>-<метка>.jsonl` — вывод каждого прогона,
-  `<logs>/daemon.log` — журнал демона, `<logs>/state.json` — память демона.
-- **Ручные сессии замка не ставят.** Пока демон работает, задачи его ролей руками
-  не берут: остановите демон.
+- **Claude's limit.** A run that hits the subscription's limit does not mark its task:
+  the Claude queue waits for the window to reset. For a role with `quota_below` and
+  `quota_switch_to`, a short request to Claude comes first: if less than the threshold
+  is left, or the five-hour window is used up, the role's Codex preset plays. If Claude
+  does not tell what is left, the chosen preset plays.
+- **A runner that is not available** (no token, no Codex sign-in, no CLI): its tasks
+  wait while the other runners' tasks go on; `status` gives the reason.
+- **Accounts.** Claude runs under the project's token; sign-ins that would override the
+  token (`ANTHROPIC_API_KEY` and the like) are removed from the run's environment.
+  Codex runs in its own `codex_home` profile, and a sign-in with an API key is not
+  accepted.
+- **Permissions.** Claude runs with `--permission-mode auto`, Codex with
+  `--approve-for-me`.
+- **Claude's output style** is `default`, not an explanatory one: blocks nobody reads
+  spend the limit.
+- **The Mac does not sleep** while a run is going.
+- **Logs.** `<logs>/<time>-<place>-<label>.jsonl` is the output of each run,
+  `<logs>/daemon.log` the daemon's log, `<logs>/state.json` the daemon's memory.
+- **A manual session takes no lock.** While the daemon is on, do not take its roles'
+  tasks by hand: stop the daemon first.
 
-## Порт на другой язык
+## Porting to another language
 
-Настройка не привязана к Python: `taskodel.ini` — обычный INI, смысл каждого ключа
-записан здесь, а не только в коде. Демон на другом языке читает тот же файл. К языку
-привязана лишь своя стратегия проекта.
+The settings are not tied to Python: `taskodel.ini` is plain INI, and the meaning of
+every key is written here, not only in the code. A daemon in another language reads the
+same file. Only a project's own strategy is tied to the language.
 
-## Тесты
+## Tests
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest -q
 ```
 
-Тесты не трогают ни связку ключей, ни настоящие CLI, ни домашнюю папку.
+The tests touch neither the keychain, nor the real CLIs, nor the home folder.
 
-## Лицензия
+## License
 
-MIT, см. [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).
