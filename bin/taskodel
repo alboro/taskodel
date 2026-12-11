@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 alboro <alboro@users.noreply.github.com>
+
+"""Run Taskodel from its own folder: ``python3 bin/taskodel <command> [--project DIR]``."""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from taskodel.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,251 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 alboro <alboro@users.noreply.github.com>
+
+"""The accounts of a board's agents, their commands and what each needs to be ready."""
+
+from __future__ import annotations
+
+import getpass
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from . import board_command
+
+Provider = Literal["claude", "codex"]
+PROVIDERS = ("claude", "codex")
+SECRET_KINDS = ("keychain", "env")
+TOKEN_SHAPE = re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}")
+CLAUDE_LOGIN_OVERRIDES = (
+    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+)
+CODEX_LOGIN_OVERRIDES = ("OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN")
+DESKTOP_CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
+PROBE_TIMEOUT = 5
+
+
+@dataclass(frozen=True)
+class SecretRef:
+    """Where a secret lies: ``keychain:<item>`` (macOS) or ``env:<VARIABLE>``. Never the secret itself."""
+
+    kind: str
+    name: str
+
+    @classmethod
+    def parse(cls, text: str) -> SecretRef:
+        kind, separator, name = text.partition(":")
+        if not separator or kind not in SECRET_KINDS or name.split() != [name]:
+            # The text is not echoed: someone may have pasted the secret itself.
+            raise ValueError("секрет называют keychain:<элемент> или env:<ПЕРЕМЕННАЯ>, самого секрета в файле нет")
+        return cls(kind, name)
+
+    def __str__(self) -> str:
+        return f"{self.kind}:{self.name}"
+
+
+@dataclass(frozen=True)
+class Accounts:
+    """The accounts a board's runners go under; a runner the board does not use has none."""
+
+    claude_token: SecretRef | None = None
+    codex_home: Path | None = None
+
+
+@dataclass(frozen=True)
+class QuotaFallback:
+    below_percent: int
+    model: str
+    effort: str
+
+    @property
+    def assignment(self) -> Assignment:
+        return Assignment("codex", self.model, self.effort)
+
+
+@dataclass(frozen=True)
+class Assignment:
+    provider: Provider
+    model: str
+    effort: str
+    quota_fallback: QuotaFallback | None = None
+
+    @property
+    def label(self) -> str:
+        return f"{self.provider} {self.model}/{self.effort}"
+
+
+def recorded_assignment(data: dict) -> Assignment:
+    quota = data.get("quota_fallback")
+    return Assignment(data["provider"], data["model"], data["effort"], QuotaFallback(**quota) if quota else None)
+
+
+@dataclass(frozen=True)
+class Access:
+    executable: str
+    environment: dict[str, str]
+
+
+@dataclass(frozen=True)
+class Readiness:
+    message: str
+    access: Access | None = None
+
+
+def find_cli(provider: Provider) -> str | None:
+    executable = shutil.which(provider)
+    if executable is None and provider == "codex":
+        # A terminal started by ChatGPT may have the bundled CLI on PATH; launchd may not.
+        executable = shutil.which(str(DESKTOP_CODEX))
+    return executable
+
+
+def codex_cli(executable: str) -> list[str]:
+    return [
+        executable, "-c", 'cli_auth_credentials_store="file"', "-c", 'forced_login_method="chatgpt"',
+    ]
+
+
+def command(assignment: Assignment, executable: str, prompt: str, name: str) -> list[str]:
+    if assignment.provider == "codex":
+        return [
+            *codex_cli(executable), "exec", "--approve-for-me", "--json",
+            "--model", assignment.model, "-c", f"model_reasoning_effort={json.dumps(assignment.effort)}",
+            prompt,
+        ]
+    return [
+        executable, "-p", prompt,
+        "--model", assignment.model,
+        "--effort", assignment.effort,
+        "--permission-mode", "auto",
+        "--name", name,
+        "--settings", json.dumps({"outputStyle": "default"}),
+        "--output-format", "stream-json", "--verbose",
+    ]
+
+
+def secret(ref: SecretRef) -> str | None:
+    """The secret *ref* names, or ``None`` when it is not there."""
+    if ref.kind == "env":
+        return os.environ.get(ref.name) or None
+    try:
+        done = subprocess.run(
+            ["security", "find-generic-password", "-a", getpass.getuser(), "-s", ref.name, "-w"],
+            capture_output=True, text=True, timeout=PROBE_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return (done.stdout.strip() or None) if done.returncode == 0 else None
+
+
+def keychain_input(user: str, service: str, token: str) -> str:
+    """Pass the token to security on stdin, keeping it out of the process list."""
+    return f"add-generic-password -U -a {user} -s {service} -w {token}\n"
+
+
+def pin_claude(ref: SecretRef | None, read_token=getpass.getpass) -> int:
+    """Store the Claude token the board runs under in the keychain item the settings name."""
+    if ref is None:
+        print("в [accounts] нет claude_token — доске Claude не нужен")
+        return 1
+    if ref.kind != "keychain":
+        print(f"токен берётся из окружения ({ref.name}) — pin не нужен")
+        return 1
+    token = "".join(read_token("Токен из claude setup-token (ввод не виден): ").split())
+    if not TOKEN_SHAPE.fullmatch(token):
+        print("это не токен claude setup-token (он начинается с sk-ant-) — ничего не записано")
+        return 1
+    done = subprocess.run(["security", "-i"], input=keychain_input(getpass.getuser(), ref.name, token),
+                          capture_output=True, text=True)
+    if done.returncode != 0 or secret(ref) != token:
+        print(f"связка ключей не приняла токен: {done.stderr.strip()}", file=sys.stderr)
+        return 1
+    print(f"токен записан в связку ключей ({ref.name}); прогоны Claude пойдут под ним")
+    return 0
+
+
+def claude_environment(base: Mapping[str, str], token: str) -> dict[str, str]:
+    environment = {name: value for name, value in base.items() if name not in CLAUDE_LOGIN_OVERRIDES}
+    environment["CLAUDE_CODE_OAUTH_TOKEN"] = token
+    return environment
+
+
+def codex_environment(codex_home: Path) -> dict[str, str]:
+    environment = {name: value for name, value in os.environ.items() if name not in CODEX_LOGIN_OVERRIDES}
+    environment["CODEX_HOME"] = str(codex_home)
+    return environment
+
+
+def codex_login(codex_home: Path | None) -> int:
+    """Sign in to ChatGPT in the board's own Codex profile."""
+    if codex_home is None:
+        print("в [accounts] нет codex_home — доске Codex не нужен")
+        return 1
+    executable = find_cli("codex")
+    if executable is None:
+        print("Codex CLI не найден", file=sys.stderr)
+        return 1
+    try:
+        codex_home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return subprocess.run([*codex_cli(executable), "login"], env=codex_environment(codex_home)).returncode
+    except OSError as error:
+        print(f"Codex: {error}", file=sys.stderr)
+        return 1
+
+
+def _check_codex(executable: str, codex_home: Path) -> Readiness:
+    missing = Readiness(f"Codex: нужен вход в ChatGPT для доски — {board_command('codex-login')}")
+    if not codex_home.is_dir():
+        return missing
+    environment = codex_environment(codex_home)
+    try:
+        done = subprocess.run(
+            [*codex_cli(executable), "login", "status"], env=environment,
+            capture_output=True, text=True, timeout=PROBE_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return Readiness(f"Codex: не удалось проверить вход ({error})")
+    if done.returncode != 0 or "Logged in using ChatGPT" not in done.stdout + done.stderr:
+        return missing
+    return Readiness("Codex: вход через ChatGPT подтверждён для профиля доски", Access(executable, environment))
+
+
+def claude_account(access: Access) -> str:
+    try:
+        done = subprocess.run(
+            [access.executable, "auth", "status", "--json"], env=access.environment,
+            capture_output=True, text=True, timeout=PROBE_TIMEOUT,
+        )
+        seen = json.loads(done.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return "Claude: токен закреплён, проверить аккаунт не удалось"
+    who = seen.get("email") or seen.get("authMethod") or "?"
+    org = f" ({seen['orgName']})" if seen.get("orgName") else ""
+    return f"Claude: {who}{org}"
+
+
+def check(provider: Provider, accounts: Accounts, *, identify: bool = False) -> Readiness:
+    """Whether *provider* can run under the board's *accounts*, and how."""
+    executable = find_cli(provider)
+    if executable is None:
+        return Readiness(f"{provider}: CLI не найден")
+    if provider == "codex":
+        if accounts.codex_home is None:
+            return Readiness("Codex: в [accounts] нет codex_home")
+        return _check_codex(executable, accounts.codex_home)
+    ref = accounts.claude_token
+    if ref is None:
+        return Readiness("Claude: в [accounts] нет claude_token")
+    token = secret(ref)
+    if token is None:
+        where = f"в связке ключей — {board_command('pin')}" if ref.kind == "keychain" else f"в окружении ({ref.name})"
+        return Readiness(f"Claude: токен доски недоступен {where}")
+    access = Access(executable, claude_environment(os.environ, token))
+    return Readiness(claude_account(access) if identify else "Claude: токен доски закреплён", access)

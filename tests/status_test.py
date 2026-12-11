@@ -1,0 +1,166 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 alboro <alboro@users.noreply.github.com>
+
+"""``status``: what the daemon is doing, what comes next, what waits for the owner.
+
+Anyone, a person or an agent asked to, can learn what the daemon is busy with; the
+daemon itself is meant to be on all the time.
+"""
+
+from __future__ import annotations
+
+from tests.support import ONE_ROLE_INI, event
+
+
+def _lines(project, settings, status, assignments=None):
+    board = project.board()
+    chosen = assignments if assignments is not None else settings.assignments(board)
+    return status.status_lines(board, project.strategy(board), chosen, project.dir / "agent.plist")
+
+
+def _record(state, **fields):
+    given = dict(role="reviewer", place="4-review", task="docs/tasks/4-review/287-b.md", label="287",
+                 fingerprint="-", provider="claude", model="opus", effort="xhigh", pid=1, log="run.jsonl",
+                 started=state.now())
+    given.update(fields)
+    return state.RunRecord(**given)
+
+
+def test_status_names_the_run_its_last_step_and_what_comes_next(project, daemon, state, settings, status):
+    project.task("4-review", "287-b.md", "**Зависит от:** —")
+    project.task("2-plan", "204-a.md", "**Зависит от:** —")
+    project.logs.mkdir()
+    (project.logs / "run.jsonl").write_text(event(type="assistant", message={"content": [
+        {"type": "tool_use", "name": "Bash", "input": {"description": "Read the task's diff"}},
+    ]}), encoding="utf-8")
+    state.save_state(project.logs, state.State(run=_record(state)))
+    board_lock = daemon.try_lock(project.logs)  # the run holds the board
+    try:
+        lines = _lines(project, settings, status)
+    finally:
+        daemon.os.close(board_lock)
+
+    assert lines[0] == "Доска: demo"
+    assert lines[1] == "Демон: не запущен"
+    assert lines[2] == "launchd: выключен"
+    assert lines[3].startswith("Claude: токен доски недоступен")
+    assert "Роли: ревьюер — claude opus/high, реализатор — claude sonnet/high (при остатке за 5 ч < 20 % — " \
+           "codex gpt-6.2-sol/high), планировщик — claude opus/xhigh" in lines
+    assert any(line.startswith("Прогон: 4-review, задача 287 (claude opus/xhigh), идёт 0 мин") for line in lines)
+    assert "  вызовов инструментов: 1; последний — Bash: Read the task's diff" in lines
+    assert "Дальше по очереди: 2-plan/204-a.md (раннер недоступен)" in lines
+    assert "Ждут владельца: нет" in lines
+
+
+# A task waiting for the owner stays in its own place; status gathers them in one list.
+def test_status_lists_the_tasks_waiting_for_the_owner_in_every_role(project, settings, status):
+    project.task("1-spec", "290-a.md", "**Зависит от:** 255.\n\n**Ждёт владельца:** какие правила\nпервыми.")
+    project.task("3-code", "297-b.md", "**Зависит от:** —.\n\n**Ждёт владельца:** этап 4 — "
+                 + "перенос данных на рабочий сервер: нужно разрешение на запись; этап ведёт сессия с владельцем.")
+    project.task("4-review", "287-c.md", "**Зависит от:** —")
+    project.task("0-backlog", "150-d.md", "**Ждёт владельца:** когда-нибудь.")
+    project.task("5-done", "100-e.md", "**Ждёт владельца:** выкат.")
+
+    lines = _lines(project, settings, status)
+
+    at = lines.index("Ждут владельца: 2")
+    assert lines[at + 1] == "  1-spec/290-a.md — какие правила первыми."
+    assert lines[at + 2].startswith("  3-code/297-b.md — этап 4 — перенос данных на рабочий сервер")
+    assert lines[at + 2].endswith("…")
+    assert not any("150-d.md" in line or "100-e.md" in line or "287-c.md" in line for line in lines[at:])
+
+
+def test_status_tells_a_run_that_ended_while_the_daemon_was_off(project, state, settings, status):
+    project.task("3-code", "204-a.md", "**Зависит от:** —", plan=True)
+    project.logs.mkdir()
+    (project.logs / "run.jsonl").write_text(event(type="result", result="План готов.", total_cost_usd=4.0),
+                                            encoding="utf-8")
+    run = _record(state, role="planner", place="2-plan", task="docs/tasks/2-plan/204-a.md", label="204",
+                  fingerprint="before the run")
+    state.save_state(project.logs, state.State(run=run))
+
+    lines = _lines(project, settings, status)
+
+    assert "Прогон: нет" in lines
+    assert ("Прошлый прогон: 2-plan, задача 204 (claude opus/xhigh), "
+            "закончен пока демон был выключен, задача сдвинулась, по ценам API ≈ $4.00") in lines
+
+
+def test_a_task_unchanged_since_a_run_the_daemon_did_not_see_end_did_not_move(project, state, settings, status):
+    project.task("2-plan", "204-a.md", "**Зависит от:** —")
+    strategy = project.strategy()
+    key = "docs/tasks/2-plan/204-a.md"
+    run = _record(state, role="planner", place="2-plan", task=key, label="204", fingerprint=strategy.fingerprint(key))
+    state.save_state(project.logs, state.State(run=run))
+
+    lines = _lines(project, settings, status)
+
+    assert any(line.startswith("Прошлый прогон: 2-plan, задача 204") and line.endswith("задача не сдвинулась")
+               for line in lines)
+
+
+def test_status_tells_the_subscription_use_and_the_price_only_as_an_estimate(project, state, settings, status):
+    project.logs.mkdir()
+    (project.logs / "run.jsonl").write_text("\n".join([
+        event(type="rate_limit_event", rate_limit_info={"unifiedWindows": {
+            "five_hour": {"utilization": 0.1, "resetsAt": 1796603400},
+            "seven_day": {"utilization": 0.09, "resetsAt": 1796972400},
+        }}),
+        event(type="result", result="Готово.", total_cost_usd=3.64),
+    ]), encoding="utf-8")
+    last = _record(state, label="204", finished="t", exit_code=0, moved=True)
+    state.save_state(project.logs, state.State(last=last))
+
+    lines = _lines(project, settings, status)
+
+    assert any(line.endswith(", задача сдвинулась, по ценам API ≈ $3.64") for line in lines)
+    assert any(line.startswith("Подписка Claude: за 5 часов израсходовано 10 % (сброс ")
+               and "за неделю израсходовано 9 %" in line
+               for line in lines)
+
+
+def test_status_shows_the_active_assignment_instead_of_the_default(project, daemon, state, settings, status):
+    board = project.board()
+    state.save_state(project.logs, state.State(assignments=settings.assignments(board, {"realizator": "codex"})))
+    lock = daemon.try_lock(project.logs, daemon.DAEMON_LOCK)
+    try:
+        lines = _lines(project, settings, status)
+    finally:
+        daemon.os.close(lock)
+
+    assert any("реализатор — codex gpt-6.2-sol/high" in line for line in lines)
+
+
+def test_skipped_tasks_are_named_by_their_place_in_the_project(project, state, settings, status):
+    state.save_state(project.logs, state.State(stuck={"docs/tasks/4-review/287-b.md": "x"}))
+
+    assert "Пропущена, пока файл не изменится: docs/tasks/4-review/287-b.md" in _lines(project, settings, status)
+
+
+# A project whose roles never play on Codex hears nothing of it.
+def test_a_board_without_codex_says_nothing_of_codex(project, settings, status):
+    project.write_ini(ONE_ROLE_INI)
+    project.task(".", "12-x.md")
+
+    lines = _lines(project, settings, status)
+
+    assert lines[0] == "Доска: site"
+    assert not any("codex" in line.lower() for line in lines)
+    assert "Роли: исполнитель — claude opus/high" in lines
+    assert "Дальше по очереди: tasks/12-x.md (раннер недоступен)" in lines
+
+
+def test_unpushed_commits_of_the_board_branch(project, settings, status, monkeypatch):
+    project.write_ini((project.dir / "taskodel.ini").read_text(encoding="utf-8")
+                      .replace("branch = main", "branch = trunk").replace("remote = origin", "remote = upstream"))
+    calls = []
+
+    def git(command, **kwargs):
+        calls.append((command, kwargs["cwd"]))
+        return status.subprocess.CompletedProcess(command, 0, "2\n", "")
+
+    monkeypatch.setattr(status.subprocess, "run", git)
+
+    assert status.unpushed(project.dir, "upstream", "trunk") == 2
+    assert calls == [(["git", "rev-list", "--count", "upstream/trunk..trunk"], project.dir)]
+    assert "Не запушено коммитов в trunk: 2" in _lines(project, settings, status)

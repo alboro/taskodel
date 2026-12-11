@@ -1,0 +1,255 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 alboro <alboro@users.noreply.github.com>
+
+"""``taskodel.ini``: a project's roles, the runners that play them, its accounts and its strategy."""
+
+from __future__ import annotations
+
+import configparser
+import os
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from .runners import PROVIDERS, Accounts, Assignment, QuotaFallback, SecretRef
+
+SETTINGS_FILE = "taskodel.ini"
+DEFAULT_STRATEGY = "folders"
+BOARD_KEYS = ("project", "strategy", "rules", "logs", "branch", "remote")
+ACCOUNT_KEYS = ("claude_token", "codex_home")
+ROLE_KEYS = ("title", "deps_reached", "needs_section", "default", "preset.<имя>", "quota_below", "quota_switch_to")
+#: Words a role key may not be: the places of the board and the options of ``bin/taskodel``.
+RESERVED_ROLE_KEYS = ("backlog", "done", "root", "project", "interval", "once", "help")
+PROJECT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+ROLE_KEY = re.compile(r"[a-z][a-z0-9_]*")
+ROLE_SECTION = "role."
+PRESET_PREFIX = "preset."
+BACKLOG = "backlog"
+DONE = "done"
+
+
+class SettingsError(ValueError):
+    """The settings, or the strategy they name, are not usable."""
+
+
+@dataclass(frozen=True)
+class Role:
+    """One role of the board: who plays it, which task it takes, which section of the rules is its own."""
+
+    key: str
+    title: str
+    #: The place in the board's list, from 1: the number of the role's section in the rules.
+    number: int
+    #: Name → who plays it, in the order of the file. Empty — a person plays the role.
+    presets: Mapping[str, Assignment]
+    default: str | None
+    quota: QuotaFallback | None
+    #: Where a task's dependencies must already be: a role key or ``done``; ``None`` — no rule.
+    deps_reached: str | None
+    #: A section the task must have for the role to take it.
+    needs_section: str | None
+
+    @property
+    def section(self) -> str:
+        return f"{self.number}. {self.title.capitalize()}"
+
+    @property
+    def runs(self) -> bool:
+        return bool(self.presets)
+
+    def assignment(self, name: str | None = None) -> Assignment:
+        """The preset *name* (the role's default without a name), with the quota switch of the role."""
+        chosen = name or self.default
+        if chosen not in self.presets:
+            raise SettingsError(f"{self.key} — доступны {', '.join(self.presets)}, получено {chosen!r}")
+        assignment = self.presets[chosen]
+        if self.quota is not None and assignment.provider == "claude":
+            return replace(assignment, quota_fallback=self.quota)
+        return assignment
+
+
+@dataclass(frozen=True)
+class Board:
+    """A project's board as its ``taskodel.ini`` describes it."""
+
+    project_dir: Path
+    project: str
+    strategy: str
+    rules: tuple[str, ...]
+    logs: Path
+    branch: str
+    remote: str
+    accounts: Accounts
+    roles: tuple[Role, ...]
+    #: The keys of the section named after the strategy; the strategy checks them itself.
+    strategy_settings: Mapping[str, str]
+
+    @property
+    def label(self) -> str:
+        return f"local.{self.project}.board-daemon"
+
+    @property
+    def queue_roles(self) -> tuple[Role, ...]:
+        """The roles a daemon plays, the one nearest the end of the board first."""
+        return tuple(role for role in reversed(self.roles) if role.runs)
+
+    @property
+    def stages(self) -> tuple[str, ...]:
+        """The places of a task from the start of the board to its end."""
+        return (BACKLOG, *(role.key for role in self.roles), DONE)
+
+    def role(self, key: str) -> Role:
+        for role in self.roles:
+            if role.key == key:
+                return role
+        raise KeyError(key)
+
+
+def _fail(section: str, key: str, problem: str) -> SettingsError:
+    return SettingsError(f"{SETTINGS_FILE}: [{section}] {key} — {problem}")
+
+
+def _read(path: Path) -> dict[str, dict[str, str]]:
+    parser = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=None)
+    parser.optionxform = str  # keys as written
+    try:
+        parser.read_string(path.read_text(encoding="utf-8"), source=SETTINGS_FILE)
+    except configparser.Error as error:
+        raise SettingsError(f"{SETTINGS_FILE}: {error}") from error
+    if parser.defaults():
+        raise SettingsError(f"{SETTINGS_FILE}: лишний раздел [DEFAULT]")
+    return {name: dict(parser.items(name)) for name in parser.sections()}
+
+
+def _only(section: str, given: Mapping[str, str], allowed: tuple[str, ...]) -> None:
+    for key in given:
+        if key not in allowed:
+            raise _fail(section, key, "лишний ключ")
+
+
+def _need(section: str, given: Mapping[str, str], key: str) -> str:
+    value = given.get(key, "").strip()
+    if not value:
+        raise _fail(section, key, "нужен ключ")
+    return value
+
+
+def _preset(section: str, key: str, text: str) -> Assignment:
+    words = text.split()
+    if len(words) != 3 or words[0] not in PROVIDERS:
+        raise _fail(section, key, f"нужны раннер ({' или '.join(PROVIDERS)}), модель и усилие через пробел")
+    return Assignment(words[0], words[1], words[2])
+
+
+def _quota(section: str, given: Mapping[str, str], presets: Mapping[str, Assignment]) -> QuotaFallback | None:
+    below, switch = given.get("quota_below"), given.get("quota_switch_to")
+    if below is None and switch is None:
+        return None
+    if below is None or switch is None:
+        raise _fail(section, "quota_switch_to" if switch is None else "quota_below", "нужен вместе со вторым ключом квоты")
+    if not (below.isascii() and below.isdigit()) or not 1 <= int(below) <= 100:
+        raise _fail(section, "quota_below", "нужно целое число от 1 до 100")
+    chosen = presets.get(switch)
+    if chosen is None or chosen.provider != "codex":
+        raise _fail(section, "quota_switch_to", "нужен вариант Codex этой же роли")
+    return QuotaFallback(int(below), chosen.model, chosen.effort)
+
+
+def _role(key: str, number: int, given: Mapping[str, str]) -> Role:
+    section = f"{ROLE_SECTION}{key}"
+    if not ROLE_KEY.fullmatch(key) or key in RESERVED_ROLE_KEYS:
+        raise SettingsError(f"{SETTINGS_FILE}: [{section}] — ключ роли: латинская строчная буква, затем буквы, "
+                            f"цифры и _; слова доски ({', '.join(RESERVED_ROLE_KEYS)}) не годятся")
+    fixed = tuple(name for name in ROLE_KEYS if name != "preset.<имя>")
+    for name in given:
+        if name not in fixed and not (name.startswith(PRESET_PREFIX) and len(name) > len(PRESET_PREFIX)):
+            raise _fail(section, name, "лишний ключ")
+    presets = {
+        name[len(PRESET_PREFIX):]: _preset(section, name, text)
+        for name, text in given.items() if name.startswith(PRESET_PREFIX)
+    }
+    default = given.get("default", "").strip() or None
+    if bool(presets) != (default is not None) or (default is not None and default not in presets):
+        raise _fail(section, "default", "нужен тогда и только тогда, когда есть preset.*, и называет один из них")
+    return Role(
+        key=key, title=_need(section, given, "title"), number=number, presets=presets, default=default,
+        quota=_quota(section, given, presets),
+        deps_reached=given.get("deps_reached", "").strip() or None,
+        needs_section=given.get("needs_section", "").strip() or None,
+    )
+
+
+def _accounts(given: Mapping[str, str], roles: tuple[Role, ...]) -> Accounts:
+    _only("accounts", given, ACCOUNT_KEYS)
+    runners_used = {assignment.provider for role in roles for assignment in role.presets.values()}
+    token, home = given.get("claude_token", "").strip(), given.get("codex_home", "").strip()
+    if "claude" in runners_used and not token:
+        raise _fail("accounts", "claude_token", "нужен ключ: у роли есть вариант на Claude")
+    if "codex" in runners_used and not home:
+        raise _fail("accounts", "codex_home", "нужен ключ: у роли есть вариант на Codex")
+    try:
+        claude_token = SecretRef.parse(token) if token else None
+    except ValueError as error:
+        raise _fail("accounts", "claude_token", str(error)) from error
+    codex_home = Path(os.path.expanduser(home)) if home else None
+    if codex_home is not None and not codex_home.is_absolute():
+        raise _fail("accounts", "codex_home", "нужен путь с ~ или абсолютный")
+    return Accounts(claude_token, codex_home)
+
+
+def _checked_dependencies(roles: tuple[Role, ...]) -> None:
+    known = {role.key for role in roles} | {DONE}
+    for role in roles:
+        if role.deps_reached is not None and role.deps_reached not in known:
+            raise _fail(f"{ROLE_SECTION}{role.key}", "deps_reached", f"нужен ключ роли или {DONE}")
+
+
+def _strategy_name(given: Mapping[str, str]) -> str:
+    name = given.get("strategy", DEFAULT_STRATEGY).strip()
+    if name != DEFAULT_STRATEGY and not name.endswith(".py"):
+        raise _fail("board", "strategy", f"нужен {DEFAULT_STRATEGY} или путь к файлу .py")
+    return name
+
+
+def load_board(project_dir: Path) -> Board:
+    """The board ``taskodel.ini`` of *project_dir* describes; ``SettingsError`` names whatever is wrong."""
+    project_dir = Path(os.path.abspath(project_dir))
+    path = project_dir / SETTINGS_FILE
+    if not path.is_file():
+        raise SettingsError(f"нет {SETTINGS_FILE} в {project_dir}")
+    sections = _read(path)
+
+    given = sections.get("board", {})
+    _only("board", given, BOARD_KEYS)
+    project = _need("board", given, "project")
+    if not PROJECT_NAME.fullmatch(project):
+        raise _fail("board", "project", "латинские буквы, цифры, точка, _ и -")
+    rules = tuple(part.strip() for part in _need("board", given, "rules").split(",") if part.strip())
+    logs = Path(os.path.expanduser(_need("board", given, "logs")))
+    branch, remote = _need("board", given, "branch"), _need("board", given, "remote")
+    strategy = _strategy_name(given)
+
+    allowed = {"board", "accounts", strategy}
+    for name in sections:
+        if name not in allowed and not name.startswith(ROLE_SECTION):
+            raise SettingsError(f"{SETTINGS_FILE}: лишний раздел [{name}]")
+    roles = tuple(
+        _role(name[len(ROLE_SECTION):], number, role_given)
+        for number, (name, role_given) in enumerate(
+            ((name, items) for name, items in sections.items() if name.startswith(ROLE_SECTION)), start=1)
+    )
+    _checked_dependencies(roles)
+    return Board(
+        project_dir=project_dir, project=project, strategy=strategy, rules=rules,
+        logs=logs if logs.is_absolute() else project_dir / logs,
+        branch=branch, remote=remote,
+        accounts=_accounts(sections.get("accounts", {}), roles), roles=roles,
+        strategy_settings=sections.get(strategy, {}),
+    )
+
+
+def assignments(board: Board, overrides: Mapping[str, str] | None = None) -> dict[str, Assignment]:
+    """Who plays each role the daemon plays: the preset named in *overrides*, else the role's default."""
+    chosen = overrides or {}
+    return {role.key: role.assignment(chosen.get(role.key)) for role in board.queue_roles}

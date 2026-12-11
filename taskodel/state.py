@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 alboro <alboro@users.noreply.github.com>
+
+"""What the daemon remembers between restarts: ``state.json`` in the project's logs folder."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from . import runners
+from .strategy import Strategy
+
+STATE = "state.json"
+
+
+def now() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+@dataclass(frozen=True)
+class RunRecord:
+    """One agent run, as the state file keeps it."""
+
+    #: The role key the run played.
+    role: str
+    #: Where the task lay when the run began (``status`` and the log name show it).
+    place: str
+    #: The strategy's key of the task.
+    task: str
+    label: str
+    #: The task's fingerprint when the run began: another one at the end — the task moved.
+    fingerprint: str
+    provider: runners.Provider
+    model: str
+    effort: str
+    pid: int
+    #: The run's stream-json log, a file name in the logs folder.
+    log: str
+    started: str
+    finished: str | None = None
+    exit_code: int | None = None
+    #: Whether the task changed in the run; ``None`` — nobody compared it.
+    moved: bool | None = None
+
+
+@dataclass
+class State:
+    """What ``status`` reads."""
+
+    daemon_pid: int | None = None
+    daemon_started: str | None = None
+    run: RunRecord | None = None
+    last: RunRecord | None = None
+    #: Tasks that did not change in their run: key → fingerprint.
+    stuck: dict[str, str] = field(default_factory=dict)
+    #: Unix time the Claude subscription window resets after a run ran out of it.
+    paused_until: int | None = None
+    paused_window: str | None = None
+    #: The assignments of the running daemon, including any startup overrides: role key → who plays it.
+    assignments: dict[str, runners.Assignment] = field(default_factory=dict)
+
+
+def _record(value: dict | None) -> RunRecord | None:
+    return RunRecord(**value) if value else None
+
+
+def load_state(logs: Path) -> State:
+    """The saved state; no file, a file that is not JSON or one of another shape — an empty state."""
+    try:
+        data = json.loads((logs / STATE).read_text(encoding="utf-8"))
+        return State(
+            daemon_pid=data.get("daemon_pid"),
+            daemon_started=data.get("daemon_started"),
+            run=_record(data.get("run")),
+            last=_record(data.get("last")),
+            stuck=dict(data.get("stuck") or {}),
+            paused_until=data.get("paused_until"),
+            paused_window=data.get("paused_window"),
+            assignments={role: runners.recorded_assignment(assignment)
+                         for role, assignment in (data.get("assignments") or {}).items()},
+        )
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return State()
+
+
+def save_state(logs: Path, state: State) -> None:
+    logs.mkdir(parents=True, exist_ok=True)
+    temporary = logs / f"{STATE}.tmp"
+    temporary.write_text(json.dumps(asdict(state), ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(logs / STATE)
+
+
+def stuck_to_keep(stuck: dict[str, str], strategy: Strategy) -> dict[str, str]:
+    """The skipped tasks for the state file: those still unchanged since their run."""
+    return {key: fingerprint for key, fingerprint in stuck.items() if strategy.fingerprint(key) == fingerprint}

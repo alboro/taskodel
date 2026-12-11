@@ -1,0 +1,183 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 alboro <alboro@users.noreply.github.com>
+
+"""Read board run events and probe current Claude subscription limits."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from . import runners
+
+
+FIVE_HOUR_WINDOW = "five_hour"
+
+
+@dataclass(frozen=True)
+class SubscriptionUse:
+    """How much of the subscription's windows is spent: the log's latest ``rate_limit_event``.
+
+    Runs go under the owner's subscription (a ``claude setup-token`` token), so this is
+    what a run really spends; the price in dollars is only Claude Code's estimate.
+    """
+
+    five_hour: float | None
+    five_hour_resets: int
+    seven_day: float | None
+    seven_day_resets: int
+
+
+@dataclass(frozen=True)
+class LimitHit:
+    resets_at: int
+    window: str | None
+
+    @property
+    def is_five_hour(self) -> bool:
+        return self.window == FIVE_HOUR_WINDOW
+
+
+@dataclass(frozen=True)
+class Activity:
+    """What a run's stream-json log says it has done so far."""
+
+    tool_calls: int
+    last_tool: str | None
+    last_text: str | None
+    #: The run's final answer, once it has ended.
+    result: str | None
+    #: Claude Code's estimate at API prices — not a charge: the runs go under the subscription.
+    cost_usd: float | None
+    subscription: SubscriptionUse | None = None
+    limit_hit: LimitHit | None = None
+
+
+@dataclass(frozen=True)
+class ClaudeQuota:
+    """Utilization of the five-hour window, as a fraction."""
+
+    utilization: float | None = None
+
+    @property
+    def remaining_percent(self) -> float | None:
+        used = self.utilization
+        return round(max(0.0, 100 - 100 * used), 2) if used is not None else None
+
+    def below(self, percent: int) -> bool:
+        used = self.utilization
+        return used is not None and used > (100 - percent) / 100
+
+
+def _short(text: str, limit: int = 160) -> str:
+    line = " ".join(text.split())
+    return line if len(line) <= limit else line[: limit - 1] + "…"
+
+
+def _tool(use: dict) -> str:
+    given = use.get("input") or {}
+    detail = next(
+        (given[key] for key in ("description", "file_path", "command", "pattern", "prompt") if given.get(key)), ""
+    )
+    name = str(use.get("name", "?"))
+    return f"{name}: {_short(str(detail), 120)}" if detail else name
+
+
+def _events(lines: Iterable[str]) -> Iterable[dict]:
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue  # stderr or an unfinished line
+        if isinstance(event, dict):
+            yield event
+
+
+def _claude_activity(events: Iterable[dict]) -> Activity:
+    tool_calls, last_tool, last_text, result, cost, subscription, hit = 0, None, None, None, None, None, None
+    for event in events:
+        if event.get("type") == "assistant":
+            for part in event.get("message", {}).get("content", []):
+                if part.get("type") == "tool_use":
+                    tool_calls += 1
+                    last_tool = _tool(part)
+                elif part.get("type") == "text" and part.get("text", "").strip():
+                    last_text = _short(part["text"])
+        elif event.get("type") == "result":
+            result = _short(str(event.get("result", "")), 400)
+            cost = event.get("total_cost_usd")
+        elif event.get("type") == "rate_limit_event":
+            info = event.get("rate_limit_info") or {}
+            hit = LimitHit(info.get("resetsAt") or 0, info.get("rateLimitType")) if info.get("status") == "rejected" else None
+            windows = info.get("unifiedWindows") or {}
+            five, week = windows.get(FIVE_HOUR_WINDOW) or {}, windows.get("seven_day") or {}
+            if "utilization" in five or "utilization" in week:
+                subscription = SubscriptionUse(
+                    five.get("utilization"), five.get("resetsAt", 0), week.get("utilization"), week.get("resetsAt", 0),
+                )
+    return Activity(tool_calls, last_tool, last_text, result, cost, subscription, hit)
+
+
+CODEX_TOOLS = {
+    "command_execution": "command",
+    "file_change": "changes",
+    "mcp_tool_call": "tool",
+    "web_search": "query",
+}
+
+
+def _codex_activity(events: Iterable[dict]) -> Activity:
+    tools_seen: set[str] = set()
+    last_tool = last_text = result = error = None
+    for event in events:
+        event_type = event.get("type")
+        if event_type in ("item.started", "item.updated", "item.completed"):
+            item = event["item"]
+            kind = item["type"]
+            if kind in CODEX_TOOLS and item["id"] not in tools_seen:
+                tools_seen.add(item["id"])
+                detail = item.get(CODEX_TOOLS[kind])
+                if kind == "file_change":
+                    detail = ", ".join(change["path"] for change in detail or ())
+                last_tool = f"{kind}: {_short(detail, 120)}" if detail else kind
+            elif event_type == "item.completed" and kind == "agent_message":
+                last_text = item["text"]
+        elif event_type == "turn.completed" and last_text:
+            result = _short(last_text, 400)
+        elif event_type == "turn.failed":
+            result = _short(event["error"]["message"], 400)
+        elif event_type == "error":
+            error = _short(event["message"], 400)
+    return Activity(len(tools_seen), last_tool, _short(last_text) if last_text else None, result or error, None)
+
+
+def activity(log: Path, provider: runners.Provider = "claude") -> Activity:
+    with log.open(encoding="utf-8", errors="replace") as stream:
+        events = _events(stream)
+        return _codex_activity(events) if provider == "codex" else _claude_activity(events)
+
+
+def probe_claude_quota(model: str, access: runners.Access) -> ClaudeQuota:
+    """Ask the pinned Claude Code account for a short response and read its limit events."""
+    command = [
+        access.executable, "--safe-mode", "-p", "Reply with OK.",
+        "--model", model, "--effort", "low", "--tools", "", "--no-session-persistence",
+        "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+        "--system-prompt", "Reply with OK.", "--output-format", "stream-json", "--verbose",
+    ]
+    try:
+        with TemporaryDirectory(prefix="taskodel-quota-") as directory:
+            result = subprocess.run(
+                command, cwd=directory, env=access.environment, stdin=subprocess.DEVNULL,
+                capture_output=True, text=True, timeout=20,
+            )
+    except (OSError, subprocess.TimeoutExpired):
+        return ClaudeQuota()
+    seen = _claude_activity(_events(result.stdout.splitlines()))
+    if seen.limit_hit and seen.limit_hit.is_five_hour:
+        return ClaudeQuota(1.0)
+    return ClaudeQuota(seen.subscription.five_hour if seen.subscription else None)
