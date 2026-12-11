@@ -21,6 +21,8 @@ from .strategy import Strategy, Task
 OWNER_WAIT_SHOWN = 90
 #: How many tasks «Дальше по очереди» names.
 QUEUE_SHOWN = 3
+#: A line's label on a terminal: the run's and the owner's (when tasks wait) in colour, the others' bold.
+RUN_LABEL, OWNER_LABEL, LABEL, PLAIN = "\033[1;36m", "\033[1;33m", "\033[1m", "\033[0m"
 
 
 def unpushed(project_dir: Path, remote: str, branch: str) -> int | None:
@@ -84,6 +86,23 @@ def _what_comes_next(
         if len(waiting) == QUEUE_SHOWN:
             break
     return "Дальше по очереди: " + (", ".join(waiting) if waiting else "брать нечего")
+
+
+def painted(lines: list[str]) -> list[str]:
+    """*lines* for a terminal: the label of each top-level line stands out, «Прогон» and «Ждут владельца» most."""
+    shown = []
+    for line in lines:
+        label, colon, rest = line.partition(": ")
+        if not colon or line.startswith(" "):
+            shown.append(line)
+            continue
+        paint = LABEL
+        if label == "Прогон":
+            paint = RUN_LABEL
+        elif label == "Ждут владельца" and rest != "нет":
+            paint = OWNER_LABEL
+        shown.append(f"{paint}{label}:{PLAIN} {rest}")
+    return shown
 
 
 def status_lines(

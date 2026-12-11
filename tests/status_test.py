@@ -164,3 +164,17 @@ def test_unpushed_commits_of_the_board_branch(project, settings, status, monkeyp
     assert status.unpushed(project.dir, "upstream", "trunk") == 2
     assert calls == [(["git", "rev-list", "--count", "upstream/trunk..trunk"], project.dir)]
     assert "Не запушено коммитов в trunk: 2" in _lines(project, settings, status)
+
+
+def test_on_a_terminal_the_run_and_the_owner_labels_are_coloured_and_the_others_bold(status):
+    lines = ["Доска: site", "Прогон: 4-review, задача 287", "  последние слова: «готово»",
+             "Лимит подписки Claude кончился — её очередь ждёт до 11.12 19:20", "Ждут владельца: 2"]
+
+    assert status.painted(lines) == [
+        f"{status.LABEL}Доска:{status.PLAIN} site",
+        f"{status.RUN_LABEL}Прогон:{status.PLAIN} 4-review, задача 287",
+        "  последние слова: «готово»",
+        "Лимит подписки Claude кончился — её очередь ждёт до 11.12 19:20",
+        f"{status.OWNER_LABEL}Ждут владельца:{status.PLAIN} 2",
+    ]
+    assert status.painted(["Ждут владельца: нет"]) == [f"{status.LABEL}Ждут владельца:{status.PLAIN} нет"]

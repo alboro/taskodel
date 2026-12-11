@@ -93,7 +93,10 @@ def main(argv: list[str] | None = None) -> int:
     except SettingsError as error:
         return _refuse(error)
     if args.command == "status":
-        print("\n".join(status.status_lines(board, strategy, assignments, agent)))
+        lines = status.status_lines(board, strategy, assignments, agent)
+        if sys.stdout.isatty() and not os.environ.get("NO_COLOR"):
+            lines = status.painted(lines)
+        print("\n".join(lines))
         return 0
     if args.command == "check":
         return check.report(check.problems(board, strategy))
