@@ -179,3 +179,50 @@ def test_codex_use_is_the_last_known_windows_of_the_newest_session(activity, tmp
     assert seen.limit(week + 1) is None
     assert activity.codex_use(tmp_path / "nowhere") is None
     assert activity.codex_use(None) is None
+
+
+def _claude_failure(status=None, text="API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)"):
+    return event(type="result", subtype="success", is_error=True, terminal_reason="api_error",
+                 api_error_status=status, result=text)
+
+
+# 21 Dec 2026: the network dropped for twenty minutes; three planner runs ended on
+# «Can't reach the API server» and the daemon skipped their tasks as ones that did not move.
+@pytest.mark.parametrize("status", [None, 500, 529])
+def test_a_claude_run_that_could_not_reach_the_api_reports_an_outage(activity, tmp_path, status):
+    log = tmp_path / "run.jsonl"
+    log.write_text(_claude_failure(status), encoding="utf-8")
+    assert activity.activity(log).limit_hit == activity.LimitHit(0, activity.OUTAGE_WINDOW)
+
+
+@pytest.mark.parametrize("status", [400, 401, 403])
+def test_a_claude_api_error_of_the_request_itself_is_no_outage(activity, tmp_path, status):
+    log = tmp_path / "run.jsonl"
+    log.write_text(_claude_failure(status, "API Error: 401 invalid token"), encoding="utf-8")
+    assert activity.activity(log).limit_hit is None
+
+
+def test_a_claude_limit_stays_a_limit_when_the_run_also_ends_on_an_api_error(activity, tmp_path):
+    log = tmp_path / "run.jsonl"
+    log.write_text("\n".join([rate_limit("rejected", 1796603400),
+                              _claude_failure(429, "You've hit your 5-hour limit")]), encoding="utf-8")
+    assert activity.activity(log).limit_hit == activity.LimitHit(1796603400, "five_hour")
+
+
+@pytest.mark.parametrize("message", [
+    "stream disconnected before completion: error sending request for url (https://chatgpt.com/backend-api/codex/responses)",
+    "Reconnecting... 5/5 (stream disconnected before completion: dns error: failed to lookup address information)",
+    "unexpected status 503 Service Unavailable",
+    "unexpected status 502 Bad Gateway: upstream connect error",
+])
+def test_a_codex_run_that_lost_its_connection_reports_an_outage(activity, tmp_path, message):
+    log = tmp_path / "run.jsonl"
+    log.write_text(event(type="turn.failed", error={"message": message}), encoding="utf-8")
+    assert activity.activity(log, "codex").limit_hit == activity.LimitHit(0, activity.OUTAGE_WINDOW)
+
+
+def test_a_codex_failure_of_the_task_itself_is_no_outage(activity, tmp_path):
+    log = tmp_path / "run.jsonl"
+    log.write_text(event(type="turn.failed", error={"message": "unexpected status 400 Bad Request: invalid model"}),
+                   encoding="utf-8")
+    assert activity.activity(log, "codex").limit_hit is None

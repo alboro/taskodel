@@ -349,6 +349,35 @@ def test_a_limit_with_no_reset_named_rests_the_runner_for_a_while(project, daemo
         daemon.UNKNOWN_RESET_SECONDS
 
 
+# 21 Dec 2026: the network dropped; three planner runs ended on «Can't reach the API server»
+# and their tasks were skipped until somebody changed their files.
+def test_a_run_that_lost_its_connection_keeps_its_task_and_rests_the_runner_a_few_minutes(
+    project, daemon, state, status, settings, activity, runners, monkeypatch,
+):
+    task = project.task("2-plan", "317-a.md", "**Зависит от:** —")
+    monkeypatch.setattr(runners, "secret", lambda ref: "sk-ant-oat01-test")
+    failure = event(type="result", subtype="success", is_error=True, terminal_reason="api_error",
+                    api_error_status=None, result="API Error: Can't reach the API server (ENOTFOUND)")
+    launch, taken = _launches(daemon, state, log=lambda job: failure)
+    monkeypatch.setattr(daemon, "launch", launch)
+    board = project.board()
+    strategy = project.strategy(board)
+    assignments = settings.assignments(board)
+    before = int(daemon.time.time())
+
+    assert daemon.serve(board, strategy, assignments, interval=0, once=True) == 0
+
+    saved = state.load_state(project.logs)
+    assert saved.stuck == {}
+    rest = saved.limits["claude"]
+    assert rest.window == activity.OUTAGE_WINDOW
+    assert before + daemon.OUTAGE_REST_SECONDS <= rest.resets_at <= int(daemon.time.time()) + daemon.OUTAGE_REST_SECONDS
+    lines = status.status_lines(board, strategy, assignments, project.dir / "agent.plist")
+    assert f"Лимиты: Claude — нет связи до {daemon.reset_time(rest)}, Codex — не исчерпан" in lines
+    assert f"Дальше по очереди: 2-plan/317-a.md (ждёт связи до {daemon.reset_time(rest)})" in lines
+    assert task.exists()
+
+
 def test_unavailable_claude_sends_its_roles_to_their_codex_presets(project, daemon, locks, state, settings, runners,
                                                                    monkeypatch):
     review = project.task("4-review", "299-review.md")

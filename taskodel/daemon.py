@@ -11,7 +11,8 @@ else. The run holds its lane's lock (``locks.py``) until it exits, even when the
 stopped or restarted. A task that did not change in its run is skipped until somebody
 changes it, also across restarts (``state.json``). A run that ran out of its runner's
 subscription is not the task's fault: the runner rests until its window resets, and the
-role plays on its preset of the other runner meanwhile. Projects do not know of each
+role plays on its preset of the other runner meanwhile. Nor is a run that could not reach
+its runner's API (no network, a server error): the runner rests ``OUTAGE_REST_SECONDS``. Projects do not know of each
 other: each has its own logs folder, its own locks and its own daemon.
 """
 
@@ -37,6 +38,8 @@ from .strategy import Strategy, Task
 RESUME_MARGIN_SECONDS = 60
 #: How long a runner rests after a limit whose reset it did not name («try again later»).
 UNKNOWN_RESET_SECONDS = 30 * 60
+#: How long a runner rests after a run that could not reach its API (``activity.OUTAGE_WINDOW``).
+OUTAGE_REST_SECONDS = 5 * 60
 NOT_A_FILE_NAME = re.compile(r"[^\w.\-]")
 
 
@@ -75,7 +78,10 @@ def limit_hit(logs: Path, record: RunRecord) -> activity.LimitHit | None:
 
 
 def with_reset(hit: activity.LimitHit | None) -> activity.LimitHit | None:
-    """*hit* with a reset: a runner that did not name one rests for ``UNKNOWN_RESET_SECONDS``."""
+    """*hit* with a reset: a runner that did not name one rests for ``UNKNOWN_RESET_SECONDS``;
+    one that could not reach its API, for ``OUTAGE_REST_SECONDS``."""
+    if hit is not None and hit.is_outage:
+        return replace(hit, resets_at=int(time.time()) + OUTAGE_REST_SECONDS)
     if hit is None or hit.resets_at:
         return hit
     return replace(hit, resets_at=int(time.time()) + UNKNOWN_RESET_SECONDS)
@@ -91,7 +97,10 @@ def reset_time(hit: activity.LimitHit) -> str:
 
 
 def limit_message(provider: str, hit: activity.LimitHit) -> str:
-    return f"лимит {runners.NAMES.get(provider, provider)} исчерпан до {reset_time(hit)}"
+    name = runners.NAMES.get(provider, provider)
+    if hit.is_outage:
+        return f"нет связи с {name}, следующая попытка после {reset_time(hit)}"
+    return f"лимит {name} исчерпан до {reset_time(hit)}"
 
 
 def _remember_limit(state: State, provider: str, hit: activity.LimitHit | None) -> None:
@@ -103,7 +112,8 @@ def _forget_reset_limits(state: State) -> None:
     for provider, hit in list(state.limits.items()):
         if time.time() >= hit.resets_at + RESUME_MARGIN_SECONDS:
             del state.limits[provider]
-            say(f"лимит {runners.NAMES.get(provider, provider)} сброшен — снова даю ему задачи")
+            name = runners.NAMES.get(provider, provider)
+            say(f"{name}: пробую снова после сбоя связи" if hit.is_outage else f"лимит {name} сброшен — снова даю ему задачи")
 
 
 @dataclass
@@ -263,7 +273,12 @@ def finish(
     fingerprint = strategy.fingerprint(run.task.key)
     moved = fingerprint != run.record.fingerprint
     place, label = run.task.place, run.task.label
-    if limit is not None:
+    if limit is not None and limit.is_outage:
+        # Not the task's fault either: the runner could not reach its API.
+        name = runners.NAMES.get(run.record.provider, run.record.provider)
+        say(f"{place}: задача {label} — нет связи с {name} (код {code}); задача остаётся в очереди, "
+            f"следующая попытка после {reset_time(limit)}")
+    elif limit is not None:
         # Not the task's fault: it is taken again on the other runner, or once the window resets.
         reset = f", сброс до {reset_time(limit)}" if limit.resets_at else ""
         name = runners.NAMES.get(run.record.provider, run.record.provider)

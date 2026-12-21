@@ -66,7 +66,10 @@ def _limits_line(providers: list[str], limits: Mapping[str, activity.LimitHit]) 
     parts = []
     for provider in providers:
         hit = limits.get(provider)
-        told = f"исчерпан до {reset_time(hit)}" if hit else "не исчерпан"
+        if hit is None:
+            told = "не исчерпан"
+        else:
+            told = f"нет связи до {reset_time(hit)}" if hit.is_outage else f"исчерпан до {reset_time(hit)}"
         parts.append(f"{runners.NAMES.get(provider, provider)} — {told}")
     return "Лимиты: " + ", ".join(parts)
 
@@ -118,7 +121,8 @@ def _waiting_reason(
         return f"пойдёт на {runners.NAMES.get(standby.provider, standby.provider)}"
     spent = [limits[preset.provider] for preset in (assignment, standby) if preset and preset.provider in limits]
     if spent:
-        return f"ждёт сброса лимита до {reset_time(min(spent, key=lambda hit: hit.resets_at))}"
+        first = min(spent, key=lambda hit: hit.resets_at)
+        return f"ждёт связи до {reset_time(first)}" if first.is_outage else f"ждёт сброса лимита до {reset_time(first)}"
     return "раннер недоступен"
 
 

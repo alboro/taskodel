@@ -19,6 +19,9 @@ from . import runners
 
 FIVE_HOUR_WINDOW = "five_hour"
 SEVEN_DAY_WINDOW = "seven_day"
+#: Not a subscription window: the runner could not reach its API (no network, DNS, a server error).
+#: The run is no fault of the task's: the runner rests a few minutes and the task stays in the queue.
+OUTAGE_WINDOW = "outage"
 #: Codex's windows by their length in minutes, named as Claude names its own.
 CODEX_WINDOWS = {300: FIVE_HOUR_WINDOW, 10080: SEVEN_DAY_WINDOW}
 #: «You’ve hit your usage limit. … try again at 2:55 AM.»: the ChatGPT subscription is spent
@@ -32,6 +35,12 @@ CODEX_USAGE_LIMIT = re.compile(
 CODEX_RETRY_AT = re.compile(
     r"try again at\s+(?:(?P<month>[A-Za-z]{3})[A-Za-z]*\.?\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?,?\s+(?P<year>\d{4}),?"
     r"\s+(?:at\s+)?)?(?P<hour>\d{1,2}):(?P<minute>\d{2})(?:\s*(?P<half>[AaPp])\.?[Mm]\.?)?",
+    re.IGNORECASE,
+)
+#: A Codex run that lost its connection: its stream dropped, DNS failed, or the server answered 5xx.
+CODEX_OUTAGE = re.compile(
+    r"stream disconnected|error sending request|dns error|failed to lookup address|connection (?:refused|reset)"
+    r"|failed to connect|unexpected status 5\d\d|service unavailable|bad gateway|gateway time-?out|overloaded",
     re.IGNORECASE,
 )
 #: «try again in 2 days 3 hours 5 minutes»: older versions of Codex.
@@ -66,6 +75,10 @@ class LimitHit:
     @property
     def is_five_hour(self) -> bool:
         return self.window == FIVE_HOUR_WINDOW
+
+    @property
+    def is_outage(self) -> bool:
+        return self.window == OUTAGE_WINDOW
 
 
 @dataclass(frozen=True)
@@ -148,8 +161,28 @@ def _events(lines: Iterable[str]) -> Iterable[dict]:
             yield event
 
 
+def claude_outage(result_event: dict) -> LimitHit | None:
+    """The outage a Claude run's final ``result`` reports: it ended on an API error that is not the request's own.
+
+    ``terminal_reason == "api_error"`` with no HTTP status (no network, DNS) or a 5xx one; a 4xx
+    (a bad token, a refused request, 429 — the limit, told by ``rate_limit_event``) is no outage.
+    """
+    if not result_event.get("is_error") or result_event.get("terminal_reason") != "api_error":
+        return None
+    status = result_event.get("api_error_status")
+    if status is None or (isinstance(status, int) and status >= 500):
+        return LimitHit(0, OUTAGE_WINDOW)
+    return None
+
+
+def codex_outage(message: str) -> LimitHit | None:
+    """The outage a failed Codex turn's *message* reports: the connection, not the task."""
+    return LimitHit(0, OUTAGE_WINDOW) if CODEX_OUTAGE.search(message) else None
+
+
 def _claude_activity(events: Iterable[dict]) -> Activity:
     tool_calls, last_tool, last_text, result, cost, subscription, hit = 0, None, None, None, None, None, None
+    outage: LimitHit | None = None
     for event in events:
         if event.get("type") == "assistant":
             for part in event.get("message", {}).get("content", []):
@@ -161,6 +194,7 @@ def _claude_activity(events: Iterable[dict]) -> Activity:
         elif event.get("type") == "result":
             result = _short(str(event.get("result", "")), 400)
             cost = event.get("total_cost_usd")
+            outage = claude_outage(event)
         elif event.get("type") == "rate_limit_event":
             info = event.get("rate_limit_info") or {}
             hit = LimitHit(info.get("resetsAt") or 0, info.get("rateLimitType")) if info.get("status") == "rejected" else None
@@ -170,7 +204,8 @@ def _claude_activity(events: Iterable[dict]) -> Activity:
                 subscription = SubscriptionUse(
                     five.get("utilization"), five.get("resetsAt", 0), week.get("utilization"), week.get("resetsAt", 0),
                 )
-    return Activity(tool_calls, last_tool, last_text, result, cost, subscription, hit)
+    # A spent subscription is told by its own event and wins over the API error the run ended on.
+    return Activity(tool_calls, last_tool, last_text, result, cost, subscription, hit or outage)
 
 
 CODEX_TOOLS = {
@@ -251,6 +286,8 @@ def _codex_activity(events: Iterable[dict], written: datetime) -> Activity:
                           else event.get("message", ""))
             hit = codex_limit(message, written) or hit
             if event_type == "turn.failed":
+                # Only the failed turn says the connection is gone: «Reconnecting…» errors before it are retries.
+                hit = hit or codex_outage(message)
                 result = _short(message, 400)
             else:
                 error = _short(message, 400)

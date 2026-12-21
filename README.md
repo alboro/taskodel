@@ -269,6 +269,13 @@ while `taskodel.ini` stays the same.
   resets, before any run. `state.json` keeps each runner's reset; `status` shows both
   («Лимиты»), how much of Codex's windows its last session saw spent, and where a waiting
   task goes.
+- **Lost connection.** A run that could not reach its runner's API does not mark its task
+  either: Claude's final `result` with `terminal_reason: api_error` and no HTTP status or
+  a 5xx one (no network, DNS, a server error), or Codex's failed turn on a dropped stream,
+  a DNS error or a 5xx answer. A 4xx error (a bad token, a refused request) is the run's
+  own failure and marks the task as usual. The runner rests for five minutes, the same way
+  as after a limit: the task stays in the queue and the role plays on its standby preset
+  meanwhile; `status` shows «нет связи до …».
 - **The quota switch.** For a role with `quota_below` and `quota_switch_to`, while both
   runners can play, a short request to Claude comes first: if less than the threshold is
   left of the five-hour window, the role's Codex preset plays. If Claude does not tell
