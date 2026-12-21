@@ -8,11 +8,13 @@ The runs go under the subscription, not the API; the log tells how much of it th
 
 from __future__ import annotations
 
+import os
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from tests.support import event, rate_limit
+from tests.support import CODEX_LIMIT_LOG, CODEX_LIMIT_MESSAGE, codex_rate_limits, event, rate_limit
 
 
 def test_the_log_tells_what_the_run_did_and_what_it_cost(activity, tmp_path):
@@ -93,3 +95,87 @@ def test_quota_probe_only_uses_five_hour_rejections(activity, runners, monkeypat
 
     assert quota.remaining_percent == remaining
     assert quota.below(20) == (window == "five_hour")
+
+
+# Codex says when its limit lifts in local time: a bare time is on the day of the message.
+@pytest.mark.parametrize(("message", "written", "expected"), [
+    (CODEX_LIMIT_MESSAGE, datetime(2026, 12, 21, 0, 31, 40), datetime(2026, 12, 21, 2, 55)),
+    # The time has passed on the day the log was read: it is the next such moment.
+    (CODEX_LIMIT_MESSAGE, datetime(2026, 12, 21, 3, 10), datetime(2026, 12, 22, 2, 55)),
+    # The reset falls inside the minute of the message: still today.
+    (CODEX_LIMIT_MESSAGE, datetime(2026, 12, 21, 2, 55, 30), datetime(2026, 12, 21, 2, 55)),
+    ("You’ve hit your usage limit. Try again at 12:05 PM.", datetime(2026, 12, 21, 9, 0),
+     datetime(2026, 12, 21, 12, 5)),
+    ("You’ve hit your usage limit or try again at 12:30 AM.", datetime(2026, 12, 21, 23, 0),
+     datetime(2026, 12, 22, 0, 30)),
+    ("You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits "
+     "or try again at Dec 22nd, 2026 2:55 AM.", datetime(2026, 12, 21, 0, 31), datetime(2026, 12, 22, 2, 55)),
+    ("You've hit your usage limit. Try again at Jan 1st, 2027 9:15 PM.", datetime(2026, 12, 21),
+     datetime(2027, 1, 1, 21, 15)),
+    ("You've hit your usage limit. Try again in 2 days 3 hours 5 minutes.", datetime(2026, 12, 21, 10, 0),
+     datetime(2026, 12, 23, 13, 5)),
+    ("You've hit your usage limit. Try again in 3 hours.", datetime(2026, 12, 21, 10, 0),
+     datetime(2026, 12, 21, 13, 0)),
+])
+def test_a_codex_limit_names_its_reset_in_local_time(activity, message, written, expected):
+    assert activity.codex_limit(message, written) == activity.LimitHit(int(expected.timestamp()), None)
+
+
+def test_a_codex_limit_without_a_time_has_no_reset_and_other_errors_are_no_limit(activity):
+    written = datetime(2026, 12, 21, 0, 31)
+
+    assert activity.codex_limit("You’ve hit your usage limit. Try again later.", written) == activity.LimitHit(0, None)
+    assert activity.codex_limit("Your workspace is out of credits. Add credits to continue.", written) == \
+        activity.LimitHit(0, None)
+    assert activity.codex_limit("Codex could not connect.", written) is None
+    assert activity.codex_limit("stream error: try again at 2:55 AM", written) is None
+
+
+def test_a_codex_run_that_ran_out_of_the_subscription_tells_its_reset(activity, tmp_path):
+    log = tmp_path / "run.jsonl"
+    log.write_text(CODEX_LIMIT_LOG, encoding="utf-8")
+    ended = datetime(2026, 12, 21, 0, 31, 41)
+    os.utime(log, (ended.timestamp(), ended.timestamp()))
+
+    seen = activity.activity(log, "codex")
+
+    assert seen.limit_hit == activity.LimitHit(int(datetime(2026, 12, 21, 2, 55).timestamp()), None)
+    assert seen.result == CODEX_LIMIT_MESSAGE
+    # A completed turn is no limit, whatever an earlier error said.
+    log.write_text(CODEX_LIMIT_LOG + event(type="turn.completed", usage={}), encoding="utf-8")
+    assert activity.activity(log, "codex").limit_hit is None
+
+
+def _session(codex_home: Path, name: str, *lines: str) -> Path:
+    path = codex_home / "sessions" / "2026" / "12" / name[8:10] / f"rollout-2026-12-{name}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+# Codex's own session log tells how much of its windows is spent; the newest session that saw
+# them counts: a session that ran into the limit (windows unknown) tells nothing.
+def test_codex_use_is_the_last_known_windows_of_the_newest_session(activity, tmp_path):
+    soon = int((datetime.now() + timedelta(hours=2)).timestamp())
+    week = int((datetime.now() + timedelta(days=3)).timestamp())
+    _session(tmp_path, "09T00-20-29-a", codex_rate_limits(
+        "2026-12-08T22:33:18.654Z", {"used_percent": 99.0, "window_minutes": 300, "resets_at": soon}, None))
+    _session(
+        tmp_path, "15T02-31-46-b",
+        event(timestamp="2026-12-15T00:31:46.000Z", type="session_meta", payload={"id": "b"}),
+        codex_rate_limits("2026-12-15T00:31:51.988Z", {"used_percent": 1.0, "window_minutes": 300, "resets_at": soon},
+                          {"used_percent": 0.0, "window_minutes": 10080, "resets_at": week}),
+        codex_rate_limits("2026-12-15T00:46:37.428Z", {"used_percent": 14.0, "window_minutes": 300, "resets_at": soon},
+                          {"used_percent": 100.0, "window_minutes": 10080, "resets_at": week}),
+        codex_rate_limits("2026-12-15T00:47:00.000Z", None, None),
+    )
+    _session(tmp_path, "21T00-31-41-c", codex_rate_limits("2026-12-20T22:31:42.930Z", None, None))
+
+    seen = activity.codex_use(tmp_path)
+
+    assert seen.seen_at == int(datetime.fromisoformat("2026-12-15T00:46:37.428+00:00").timestamp())
+    assert seen.use == activity.SubscriptionUse(0.14, soon, 1.0, week)
+    assert seen.limit(datetime.now().timestamp()) == activity.LimitHit(week, "seven_day")
+    assert seen.limit(week + 1) is None
+    assert activity.codex_use(tmp_path / "nowhere") is None
+    assert activity.codex_use(None) is None

@@ -14,7 +14,9 @@ from datetime import datetime
 
 import pytest
 
-from tests.support import DEMO_INI, EndedProcess, rate_limit
+from tests.support import (
+    CODEX_LIMIT_LOG, CODEX_LIMIT_MESSAGE, DEMO_INI, ONE_ROLE_INI, EndedProcess, codex_rate_limits, event, rate_limit,
+)
 
 
 def _ready(runners, access=None):
@@ -210,39 +212,115 @@ def test_without_the_pinned_account_the_daemon_takes_no_task(project, daemon, st
     assert not daemon.is_held(project.logs, daemon.BOARD_LOCK)
 
 
-# A run that ran out of the subscription window is not the task's fault: the
-# daemon waits for the reset and takes the task again.
-def test_a_run_out_of_the_subscription_pauses_the_board_and_does_not_mark_the_task(
-    project, daemon, state, status, settings, runners, monkeypatch,
+def _launches(daemon, state, *, stop_after: int | None = None, log=None):
+    """A ``launch`` that records each job and returns a run already ended; *log* writes the run's log.
+
+    The run number *stop_after* + 1 stops the daemon instead (Ctrl-C), so a looping ``serve`` ends.
+    """
+    taken = []
+
+    def launch(job, lock, board, strategy):
+        if stop_after is not None and len(taken) == stop_after:
+            taken.append(job)
+            raise KeyboardInterrupt
+        taken.append(job)
+        name = f"run-{len(taken)}.jsonl"
+        (board.logs / name).write_text(log(job) if log else "", encoding="utf-8")
+        return _ended_run(daemon, state, job, lock, strategy, log=name)
+
+    return launch, taken
+
+
+def _played(jobs):
+    return [(job.task.name, job.assignment.label) for job in jobs]
+
+
+# A run that ran out of the subscription window is not the task's fault: the task is not
+# marked, and Claude rests until the window resets.
+def test_a_run_out_of_claude_does_not_mark_the_task_and_claude_rests_until_the_reset(
+    project, daemon, state, status, settings, activity, runners, monkeypatch,
 ):
     task_path = project.task("2-plan", "206-a.md", "**Зависит от:** —")
     resets_at = int(daemon.time.time()) + 3600
     monkeypatch.setattr(runners, "secret", lambda ref: "sk-ant-oat01-test")
-
-    def ran_out(job, lock, board, strategy):
-        (board.logs / "run.jsonl").write_text(rate_limit("rejected", resets_at), encoding="utf-8")
-        return _ended_run(daemon, state, job, lock, strategy)
-
-    monkeypatch.setattr(daemon, "launch", ran_out)
+    launch, taken = _launches(daemon, state, log=lambda job: rate_limit("rejected", resets_at))
+    monkeypatch.setattr(daemon, "launch", launch)
     board = project.board()
     strategy = project.strategy(board)
     assignments = settings.assignments(board)
     assert daemon.serve(board, strategy, assignments, interval=0, once=True) == 0
 
     saved = state.load_state(project.logs)
-    assert saved.paused_until == resets_at
-    assert saved.paused_window == "five_hour"
+    assert saved.limits == {"claude": activity.LimitHit(resets_at, "five_hour")}
     assert saved.stuck == {}
-    assert any(line.startswith("Лимит подписки Claude кончился — её очередь ждёт до ")
-               for line in status.status_lines(board, strategy, assignments, project.dir / "agent.plist"))
+    lines = status.status_lines(board, strategy, assignments, project.dir / "agent.plist")
+    assert f"Лимиты: Claude — исчерпан до {daemon.reset_time(saved.limits['claude'])}, Codex — не исчерпан" in lines
+    assert f"Дальше по очереди: 2-plan/206-a.md (ждёт сброса лимита до {daemon.reset_time(saved.limits['claude'])})" \
+           in lines
 
+    # Codex has no sign-in here: the task waits for Claude's reset.
     monkeypatch.setattr(daemon, "launch", lambda *args: pytest.fail("took a task before the reset"))
     assert daemon.serve(board, strategy, assignments, interval=0, once=True) == 0
     assert task_path.exists()
 
 
-def test_unavailable_claude_does_not_block_codex_in_the_same_board(project, daemon, state, settings, runners,
-                                                                    monkeypatch):
+# 21 Dec 2026: the realizator went to Codex on Claude's last per cent, Codex had run out of
+# its own subscription, and the task was marked as one that did not move — for 17 hours.
+def test_a_run_out_of_codex_is_not_marked_and_its_task_is_taken_again_at_once_on_claude(
+    project, daemon, state, status, settings, activity, runners, monkeypatch,
+):
+    task = project.task("3-code", "360-llm.md", "**Зависит от:** —", plan=True)
+    project.logs.mkdir()
+    monkeypatch.setattr(runners, "check", _ready(runners))
+    probes = []
+    monkeypatch.setattr(activity, "probe_claude_quota", lambda model, access: probes.append(model) or
+                        activity.ClaudeQuota(0.99))
+    launch, taken = _launches(daemon, state, stop_after=1,
+                              log=lambda job: CODEX_LIMIT_LOG if job.assignment.provider == "codex" else "")
+    monkeypatch.setattr(daemon, "launch", launch)
+    board = project.board()
+    strategy = project.strategy(board)
+    assignments = settings.assignments(board)
+
+    # Not once: the daemon goes on after the run, as it does under launchd.
+    assert daemon.serve(board, strategy, assignments, interval=0, once=False) == 0
+
+    assert _played(taken) == [("360-llm.md", "codex gpt-6.2-sol/high"), ("360-llm.md", "claude sonnet/high")]
+    assert probes == ["sonnet"]
+    saved = state.load_state(project.logs)
+    assert saved.stuck == {}
+    assert saved.last.provider == "codex" and saved.last.moved is False
+    ended = datetime.fromtimestamp((project.logs / "run-1.jsonl").stat().st_mtime)
+    expected = activity.codex_reset(CODEX_LIMIT_MESSAGE, ended)
+    assert saved.limits == {"codex": activity.LimitHit(expected, None)}
+    assert datetime.fromtimestamp(expected).strftime("%H:%M") == "02:55"
+    assert task.exists()
+    assert any(line.startswith("Лимиты: Claude — не исчерпан, Codex — исчерпан до ")
+               for line in status.status_lines(board, strategy, assignments, project.dir / "agent.plist"))
+
+
+def test_a_limit_with_no_reset_named_rests_the_runner_for_a_while(project, daemon, state, settings, activity, runners,
+                                                                 monkeypatch):
+    project.task("3-code", "300-code.md", plan=True)
+    project.logs.mkdir()
+    monkeypatch.setattr(runners, "check", _ready(runners))
+    later = "You’ve hit your usage limit. Try again later."
+    launch, taken = _launches(daemon, state, log=lambda job: event(type="turn.failed", error={"message": later}))
+    monkeypatch.setattr(daemon, "launch", launch)
+    board = project.board()
+    before = int(daemon.time.time())
+
+    assert daemon.serve(board, project.strategy(board), settings.assignments(board, {"realizator": "codex"}),
+                        interval=0, once=True) == 0
+
+    saved = state.load_state(project.logs)
+    assert saved.stuck == {}
+    assert before + daemon.UNKNOWN_RESET_SECONDS <= saved.limits["codex"].resets_at <= int(daemon.time.time()) + \
+        daemon.UNKNOWN_RESET_SECONDS
+
+
+def test_unavailable_claude_sends_its_roles_to_their_codex_presets(project, daemon, state, settings, runners,
+                                                                   monkeypatch):
     review = project.task("4-review", "299-review.md")
     implementation = project.task("3-code", "300-code.md", plan=True)
     board = project.board()
@@ -258,10 +336,12 @@ def test_unavailable_claude_does_not_block_codex_in_the_same_board(project, daem
         return runners.Readiness("Codex вошёл", access)
 
     def completed(job, lock, given_board, given_strategy):
-        assert job.task.key == "docs/tasks/3-code/300-code.md"
+        assert job.task.key == "docs/tasks/4-review/299-review.md"
+        assert job.assignment.label == "codex gpt-6.2-astra/high"
         assert job.access == access
+        assert job.note.startswith("Нет токена Claude — играет codex")
         prompt = daemon.role_prompt(job.role, job.task, given_board.rules, given_strategy.locator(job.task))
-        assert "Ты — реализатор" in prompt and "3-code/300-code.md" in prompt
+        assert "Ты — ревьюер" in prompt and "4-review/299-review.md" in prompt
         assert daemon.is_held(given_board.logs, daemon.BOARD_LOCK)
         return _ended_run(daemon, state, job, lock, given_strategy)
 
@@ -272,41 +352,89 @@ def test_unavailable_claude_does_not_block_codex_in_the_same_board(project, daem
     assert checked == ["claude", "codex"]
     saved = state.load_state(project.logs)
     assert saved.last.provider == "codex"
-    assert "docs/tasks/4-review/299-review.md" not in saved.stuck
     assert review.exists() and implementation.exists()
 
 
-def test_claude_limit_does_not_pause_codex(project, daemon, state, settings, runners, monkeypatch):
-    project.task("4-review", "299-review.md")
+@pytest.mark.parametrize("window", ["five_hour", "seven_day"])
+def test_a_claude_limit_moves_every_role_with_a_codex_preset_to_codex(project, daemon, state, settings, activity,
+                                                                       runners, monkeypatch, window):
     project.task("3-code", "300-code.md", plan=True)
-    board = project.board()
-    strategy = project.strategy(board)
-    monkeypatch.setattr(runners, "check", _ready(runners))
-    state.save_state(project.logs, state.State(paused_until=int(daemon.time.time()) + 3600, paused_window="five_hour"))
-    taken = []
-
-    def completed(job, lock, given_board, given_strategy):
-        taken.append(job.task.key)
-        return _ended_run(daemon, state, job, lock, given_strategy)
-
-    monkeypatch.setattr(daemon, "launch", completed)
-
-    assert daemon.serve(board, strategy, settings.assignments(board, {"realizator": "codex"}),
-                        interval=0, once=True) == 0
-    assert taken == ["docs/tasks/3-code/300-code.md"]
-
-
-def test_a_weekly_rejection_does_not_switch_the_realizator_to_codex(project, daemon, state, settings, runners,
-                                                                    monkeypatch):
-    project.task("3-code", "300-code.md", plan=True)
+    project.task("2-plan", "301-plan.md")
     resets_at = int(daemon.time.time()) + 3600
-    state.save_state(project.logs, state.State(paused_until=resets_at, paused_window="seven_day"))
+    state.save_state(project.logs, state.State(limits={"claude": activity.LimitHit(resets_at, window)}))
     monkeypatch.setattr(runners, "check", _ready(runners))
-    monkeypatch.setattr(daemon, "launch", lambda *args: pytest.fail("weekly pause switched to Codex"))
+    monkeypatch.setattr(activity, "probe_claude_quota", lambda *args: pytest.fail("probed a spent Claude"))
+    launch, taken = _launches(daemon, state)
+    monkeypatch.setattr(daemon, "launch", launch)
     board = project.board()
 
     assert daemon.serve(board, project.strategy(board), settings.assignments(board), interval=0, once=True) == 0
-    assert state.load_state(project.logs).paused_until == resets_at
+    assert _played(taken) == [("300-code.md", "codex gpt-6.2-sol/high")]
+    assert state.load_state(project.logs).limits["claude"].resets_at == resets_at
+
+
+# Both runners spent: the task waits for whichever comes back first, and goes to it.
+def test_with_both_runners_spent_a_task_waits_for_the_earliest_reset(project, daemon, state, status, settings,
+                                                                     activity, runners, monkeypatch):
+    project.task("3-code", "300-code.md", plan=True)
+    moment = int(daemon.time.time())
+    claude, codex = activity.LimitHit(moment + 7200, "five_hour"), activity.LimitHit(moment + 3600, None)
+    state.save_state(project.logs, state.State(limits={"claude": claude, "codex": codex}))
+    monkeypatch.setattr(runners, "check", _ready(runners))
+    launch, taken = _launches(daemon, state)
+    monkeypatch.setattr(daemon, "launch", launch)
+    board = project.board()
+    strategy = project.strategy(board)
+    assignments = settings.assignments(board)
+
+    assert daemon.serve(board, strategy, assignments, interval=0, once=True) == 0
+    assert taken == []
+    lines = status.status_lines(board, strategy, assignments, project.dir / "agent.plist")
+    assert f"Дальше по очереди: 3-code/300-code.md (ждёт сброса лимита до {daemon.reset_time(codex)})" in lines
+
+    real_time = daemon.time.time
+    monkeypatch.setattr(daemon.time, "time", lambda: real_time() + 3600 + daemon.RESUME_MARGIN_SECONDS + 1)
+    assert daemon.serve(board, strategy, assignments, interval=0, once=True) == 0
+    assert _played(taken) == [("300-code.md", "codex gpt-6.2-sol/high")]
+    assert state.load_state(project.logs).limits == {"claude": claude}
+
+
+def test_a_role_with_one_runner_waits_for_its_reset(project, daemon, state, status, settings, activity, runners,
+                                                    monkeypatch):
+    project.write_ini(ONE_ROLE_INI)
+    project.task(".", "12-x.md")
+    hit = activity.LimitHit(int(daemon.time.time()) + 600, "five_hour")
+    state.save_state(project.logs, state.State(limits={"claude": hit}))
+    monkeypatch.setattr(runners, "check", _ready(runners))
+    monkeypatch.setattr(daemon, "launch", lambda *args: pytest.fail("took a task before the reset"))
+    board = project.board()
+    strategy = project.strategy(board)
+
+    assert daemon.serve(board, strategy, settings.assignments(board), interval=0, once=True) == 0
+    lines = status.status_lines(board, strategy, settings.assignments(board), project.dir / "agent.plist")
+    assert f"Лимиты: Claude — исчерпан до {daemon.reset_time(hit)}" in lines
+    assert f"Дальше по очереди: tasks/12-x.md (ждёт сброса лимита до {daemon.reset_time(hit)})" in lines
+
+
+# Codex's own session log may tell before any run that its window is spent.
+def test_codex_spent_by_its_own_session_log_keeps_the_role_on_claude(project, daemon, state, settings, activity,
+                                                                     runners, home, monkeypatch):
+    project.task("3-code", "300-code.md", plan=True)
+    week = int(daemon.time.time()) + 86400
+    session = home / ".codex-demo-board" / "sessions" / "2026" / "12" / "20" / "rollout-2026-12-20T10-00-00-x.jsonl"
+    session.parent.mkdir(parents=True)
+    session.write_text(codex_rate_limits("2026-12-20T08:00:00.000Z", None, {
+        "used_percent": 100.0, "window_minutes": 10080, "resets_at": week}) + "\n", encoding="utf-8")
+    monkeypatch.setattr(runners, "check", _ready(runners))
+    launch, taken = _launches(daemon, state)
+    monkeypatch.setattr(daemon, "launch", launch)
+    board = project.board()
+
+    assert daemon.serve(board, project.strategy(board), settings.assignments(board, {"realizator": "codex"}),
+                        interval=0, once=True) == 0
+
+    assert _played(taken) == [("300-code.md", "claude sonnet/high")]
+    assert state.load_state(project.logs).limits == {"codex": activity.LimitHit(week, "seven_day")}
 
 
 @pytest.mark.parametrize(("five_hour", "seven_day", "expected"), [
@@ -358,37 +486,39 @@ def test_other_roles_and_explicit_codex_do_not_probe_claude(project, daemon, act
     assert daemon.runnable_job(board, project.strategy(board), {}, chosen, {}).task.name == "300-code.md"
 
 
-def test_a_five_hour_pause_selects_codex_without_another_probe(project, daemon, activity, settings, runners,
-                                                               monkeypatch):
+def test_a_spent_claude_selects_codex_without_another_probe(project, daemon, activity, settings, runners,
+                                                            monkeypatch):
     project.task("4-review", "299-review.md")
     project.task("3-code", "300-code.md", plan=True)
     monkeypatch.setattr(runners, "check", _ready(runners, runners.Access("/bin/codex", {})))
     monkeypatch.setattr(activity, "probe_claude_quota", lambda *args: pytest.fail("unwanted quota probe"))
-    paused = {"claude": runners.Readiness("Жду сброса подписки")}
-    hit = activity.LimitHit(1796603400, "five_hour")
     board = project.board()
 
-    job = daemon.runnable_job(board, project.strategy(board), {}, settings.assignments(board), paused,
-                              claude_pause=hit)
+    job = daemon.runnable_job(board, project.strategy(board), {}, settings.assignments(board), {},
+                              limits={"claude": activity.LimitHit(1796603400, "five_hour")})
 
-    assert job.task.name == "300-code.md"
-    assert job.assignment.provider == "codex"
+    assert (job.task.name, job.assignment.label) == ("299-review.md", "codex gpt-6.2-astra/high")
+    assert job.note.startswith("лимит Claude исчерпан до ")
 
 
-def test_the_realizator_waits_if_its_codex_fallback_is_unavailable(project, daemon, activity, settings, runners,
-                                                                   monkeypatch):
+# The quota switch saves Claude's last per cent, but not at the price of waiting: with its
+# Codex preset unavailable the realizator plays on Claude, and Claude is not probed.
+def test_with_its_codex_unavailable_the_realizator_plays_on_claude_without_a_probe(
+    project, daemon, activity, settings, runners, monkeypatch,
+):
     project.task("3-code", "300-code.md", plan=True)
     project.task("2-plan", "301-plan.md")
     monkeypatch.setattr(runners, "check", lambda provider, accounts, identify=False: {
         "claude": runners.Readiness("Готов", runners.Access("/bin/claude", {})),
         "codex": runners.Readiness("Codex: нужен вход"),
     }[provider])
-    monkeypatch.setattr(activity, "probe_claude_quota", lambda *args: activity.ClaudeQuota(0.82))
+    monkeypatch.setattr(activity, "probe_claude_quota", lambda *args: pytest.fail("unwanted quota probe"))
     board = project.board()
 
-    job = daemon.runnable_job(board, project.strategy(board), {}, settings.assignments(board), {})
+    job = daemon.runnable_job(board, project.strategy(board), {}, settings.assignments(board), {},
+                              limits={"codex": activity.LimitHit(int(daemon.time.time()) + 600, None)})
 
-    assert job.task.name == "301-plan.md"
+    assert (job.task.name, job.assignment.label) == ("300-code.md", "claude sonnet/high")
 
 
 # The boards of different projects run side by side: each its own locks, state and logs.

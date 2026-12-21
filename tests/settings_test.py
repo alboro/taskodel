@@ -63,23 +63,46 @@ def test_rules_may_be_several_files_read_in_order(project):
     assert project.board().rules == ("docs/tasks/README.md", "docs/roles.md")
 
 
-def test_each_role_defaults_to_its_preset(project, settings, runners):
+# A role's preset on the other runner stands by: it plays while the role's own runner is
+# limited or not ready.
+def test_each_role_defaults_to_its_preset_with_its_preset_of_the_other_runner_standing_by(project, settings, runners):
     chosen = settings.assignments(project.board())
 
     assert list(chosen) == ["reviewer", "realizator", "planner"]
     assert chosen["realizator"] == runners.Assignment(
         "claude", "sonnet", "high", runners.QuotaFallback(20, "gpt-6.2-sol", "high"),
+        runners.Assignment("codex", "gpt-6.2-sol", "high"),
     )
-    assert chosen["planner"] == runners.Assignment("claude", "opus", "xhigh")
-    assert chosen["reviewer"] == runners.Assignment("claude", "opus", "high")
+    assert chosen["planner"] == runners.Assignment(
+        "claude", "opus", "xhigh", standby=runners.Assignment("codex", "gpt-6.2-astra", "xhigh"))
+    assert chosen["reviewer"] == runners.Assignment(
+        "claude", "opus", "high", standby=runners.Assignment("codex", "gpt-6.2-astra", "high"))
 
 
-def test_an_override_changes_only_its_role(project, settings, runners):
+def test_an_override_changes_only_its_role_and_the_default_stands_by(project, settings, runners):
     chosen = settings.assignments(project.board(), {"planner": "opus", "realizator": "codex"})
 
-    assert chosen["realizator"] == runners.Assignment("codex", "gpt-6.2-sol", "high")
-    assert chosen["planner"] == runners.Assignment("claude", "opus", "xhigh")
-    assert chosen["reviewer"] == runners.Assignment("claude", "opus", "high")
+    assert chosen["realizator"] == runners.Assignment(
+        "codex", "gpt-6.2-sol", "high", standby=runners.Assignment("claude", "sonnet", "high"))
+    assert chosen["planner"].label == "claude opus/xhigh"
+    assert chosen["reviewer"].label == "claude opus/high"
+
+
+def test_the_standby_is_the_first_preset_of_the_other_runner_and_none_without_one(project, settings, runners):
+    project.write_ini(DEMO_INI.replace(
+        "preset.codex = codex gpt-6.2-astra xhigh\n",
+        "preset.codex = codex gpt-6.2-astra xhigh\npreset.fast = claude sonnet medium\n"
+        "preset.mini = codex gpt-6.2-mini low\n", 1,
+    ))
+    board = project.board()
+
+    chosen = settings.assignments(board, {"planner": "fast"})
+
+    assert chosen["planner"].standby == runners.Assignment("codex", "gpt-6.2-astra", "xhigh")
+    assert settings.assignments(board, {"planner": "mini"})["planner"].standby == runners.Assignment(
+        "claude", "opus", "xhigh")
+    project.write_ini(ONE_ROLE_INI)
+    assert settings.assignments(project.board())["doer"].standby is None
 
 
 def test_an_unknown_preset_names_the_choices(project, settings):
@@ -95,7 +118,8 @@ def test_a_role_can_select_a_new_named_preset(project, settings, runners):
 
     chosen = settings.assignments(project.board(), {"planner": "fast"})
 
-    assert chosen["planner"] == runners.Assignment("claude", "sonnet", "medium")
+    assert chosen["planner"] == runners.Assignment(
+        "claude", "sonnet", "medium", standby=runners.Assignment("codex", "gpt-6.2-astra", "xhigh"))
 
 
 def test_one_role_at_the_board_root_and_no_codex(project, settings):

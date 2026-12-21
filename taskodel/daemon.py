@@ -7,8 +7,10 @@ Every ``interval`` seconds, when no run is going, the daemon takes the next task
 board (``queue.py``) and starts one agent on it. One run at a time on a project: the run
 holds the project's lock (``flock``) until it exits, even when the daemon is stopped or
 restarted. A task that did not change in its run is skipped until somebody changes it, also
-across restarts (``state.json``). Projects do not know of each other: each has its own
-logs folder, its own lock and its own daemon.
+across restarts (``state.json``). A run that ran out of its runner's subscription is not the
+task's fault: the runner rests until its window resets, and the role plays on its preset of
+the other runner meanwhile. Projects do not know of each other: each has its own logs
+folder, its own lock and its own daemon.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ import signal
 import subprocess
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -31,8 +33,10 @@ from .strategy import Strategy, Task
 
 BOARD_LOCK = "board"
 DAEMON_LOCK = "daemon"
-#: How long after the subscription window resets the daemon takes Claude's tasks again.
+#: How long after a runner's subscription window resets the daemon gives it tasks again.
 RESUME_MARGIN_SECONDS = 60
+#: How long a runner rests after a limit whose reset it did not name («try again later»).
+UNKNOWN_RESET_SECONDS = 30 * 60
 NOT_A_FILE_NAME = re.compile(r"[^\w.\-]")
 
 
@@ -77,28 +81,82 @@ def log_name(started: datetime, task: Task) -> str:
     return f"{started:%Y%m%d-%H%M%S}-{where}-{label}.jsonl"
 
 
-# ---------------------------------------------------------------- the subscription limit
+# ---------------------------------------------------------------- the subscription limits
 
 
 def limit_hit(logs: Path, record: RunRecord) -> activity.LimitHit | None:
-    """Claude's exhausted subscription window and its reset, if the log reported a limit."""
+    """The limit the run ran into, Claude's or Codex's, with its reset when the log names one."""
     log = logs / record.log
-    return activity.activity(log).limit_hit if record.provider == "claude" and log.exists() else None
+    return activity.activity(log, record.provider).limit_hit if log.exists() else None
 
 
-def current_pause(state: State) -> activity.LimitHit | None:
-    if state.paused_until is None or time.time() >= state.paused_until + RESUME_MARGIN_SECONDS:
-        return None
-    return activity.LimitHit(state.paused_until, state.paused_window)
+def with_reset(hit: activity.LimitHit | None) -> activity.LimitHit | None:
+    """*hit* with a reset: a runner that did not name one rests for ``UNKNOWN_RESET_SECONDS``."""
+    if hit is None or hit.resets_at:
+        return hit
+    return replace(hit, resets_at=int(time.time()) + UNKNOWN_RESET_SECONDS)
 
 
-def pause_message(pause: activity.LimitHit) -> str:
-    return f"Лимит подписки Claude кончился — её очередь ждёт до {datetime.fromtimestamp(pause.resets_at):%d.%m %H:%M}"
+def active_limits(limits: Mapping[str, activity.LimitHit], moment: float) -> dict[str, activity.LimitHit]:
+    """The runners whose window has not reset by *moment* (with ``RESUME_MARGIN_SECONDS``)."""
+    return {provider: hit for provider, hit in limits.items() if moment < hit.resets_at + RESUME_MARGIN_SECONDS}
 
 
-def _remember_limit(state: State, hit: activity.LimitHit | None) -> None:
-    if hit and hit.resets_at:
-        state.paused_until, state.paused_window = hit.resets_at, hit.window
+def reset_time(hit: activity.LimitHit) -> str:
+    return f"{datetime.fromtimestamp(hit.resets_at):%d.%m %H:%M}"
+
+
+def limit_message(provider: str, hit: activity.LimitHit) -> str:
+    return f"лимит {runners.NAMES.get(provider, provider)} исчерпан до {reset_time(hit)}"
+
+
+def _remember_limit(state: State, provider: str, hit: activity.LimitHit | None) -> None:
+    if hit is not None and hit.resets_at:
+        state.limits[provider] = hit
+
+
+def _forget_reset_limits(state: State) -> None:
+    for provider, hit in list(state.limits.items()):
+        if time.time() >= hit.resets_at + RESUME_MARGIN_SECONDS:
+            del state.limits[provider]
+            say(f"лимит {runners.NAMES.get(provider, provider)} сброшен — снова даю ему задачи")
+
+
+@dataclass
+class Availability:
+    """What one pass of the daemon knows of the runners: which is ready and whose subscription is spent."""
+
+    board: Board
+    #: The state's limits, already without those that have reset; a limit learned here is kept in them.
+    limits: dict[str, activity.LimitHit]
+    readiness: dict[runners.Provider, runners.Readiness] = field(default_factory=dict)
+    codex_looked: bool = False
+
+    def limit(self, provider: runners.Provider) -> activity.LimitHit | None:
+        if provider == "codex" and not self.codex_looked and "codex" not in self.limits:
+            # Codex's own session log may already tell that its window is spent.
+            self.codex_looked = True
+            seen = activity.codex_use(self.board.accounts.codex_home)
+            learned = seen.limit(time.time()) if seen else None
+            if learned is not None:
+                self.limits["codex"] = learned
+                say(f"{limit_message('codex', learned)} (по журналу его последней сессии)")
+        return self.limits.get(provider)
+
+    def access(self, provider: runners.Provider) -> runners.Access | None:
+        """How to run *provider* now; ``None`` — its subscription is spent, or it is not ready."""
+        if self.limit(provider) is not None:
+            return None
+        if provider not in self.readiness:
+            self.readiness[provider] = runners.check(provider, self.board.accounts)
+        return self.readiness[provider].access
+
+    def why_not(self, provider: runners.Provider) -> str:
+        hit = self.limit(provider)
+        if hit is not None:
+            return limit_message(provider, hit)
+        ready = self.readiness.get(provider)
+        return ready.message if ready else f"{runners.NAMES.get(provider, provider)} недоступен"
 
 
 # ---------------------------------------------------------------- choosing what to run
@@ -110,7 +168,8 @@ class RunnableJob:
     task: Task
     assignment: runners.Assignment
     access: runners.Access
-    quota_note: str | None = None
+    #: Why the role plays on this preset and not its own: the daemon's log tells it.
+    note: str | None = None
 
 
 @dataclass
@@ -122,47 +181,49 @@ class Run:
     record: RunRecord
 
 
-def _ready(
-    provider: runners.Provider, readiness: dict[runners.Provider, runners.Readiness], board: Board,
-) -> runners.Access | None:
-    if provider not in readiness:
-        readiness[provider] = runners.check(provider, board.accounts)
-    return readiness[provider].access
+def selection(
+    assignment: runners.Assignment, available: Availability,
+) -> tuple[runners.Assignment, runners.Access, str | None] | None:
+    """Who plays the role now, how to run it and why it is not the role's own preset.
 
-
-def _quota_selection(
-    assignment: runners.Assignment, claude: runners.Access | None, claude_pause: activity.LimitHit | None,
-) -> tuple[runners.Assignment, str | None]:
-    """Claude's role plays on Codex when what is left of the five-hour window is below the role's threshold."""
+    The role's own preset, while its runner is ready and its subscription not spent; else the
+    role's preset on the other runner (``standby``), if that one can. ``None`` — neither can
+    now: the task waits for whichever comes back first. The quota switch: with both at hand,
+    Claude's role plays on Codex when little is left of Claude's five-hour window.
+    """
+    standby = assignment.standby
+    own = available.access(assignment.provider)
+    if own is None:
+        other = available.access(standby.provider) if standby is not None else None
+        if other is None:
+            return None
+        return standby, other, f"{available.why_not(assignment.provider)} — играет {standby.label}"
     fallback = assignment.quota_fallback
-    if fallback is None:
-        return assignment, None
-    if claude_pause and claude_pause.is_five_hour:
-        return fallback.assignment, "5-часовой лимит Claude исчерпан"
-    if claude is None:
-        return assignment, None
-    quota = activity.probe_claude_quota(assignment.model, claude)
+    if fallback is None or standby is None or (other := available.access(standby.provider)) is None:
+        return assignment, own, None
+    quota = activity.probe_claude_quota(assignment.model, own)
     if quota.below(fallback.below_percent):
-        return fallback.assignment, f"остаток 5-часового лимита Claude {quota.remaining_percent:g} % < {fallback.below_percent} %"
+        left = f"{quota.remaining_percent:g} % < {fallback.below_percent} %"
+        return standby, other, f"остаток 5-часового лимита Claude {left}"
     if quota.remaining_percent is None:
-        return assignment, "Claude не сообщил остаток 5-часового лимита, используется выбранная модель"
-    return assignment, None
+        return assignment, own, "Claude не сообщил остаток 5-часового лимита, используется выбранная модель"
+    return assignment, own, None
 
 
 def runnable_job(
     board: Board, strategy: Strategy, stuck: Mapping[str, str], assignments: Mapping[str, runners.Assignment],
-    readiness: dict[runners.Provider, runners.Readiness], *, claude_pause: activity.LimitHit | None = None,
+    readiness: dict[runners.Provider, runners.Readiness], *, limits: dict[str, activity.LimitHit] | None = None,
 ) -> RunnableJob | None:
-    """The first task, role by role from the end of the board, whose runner is ready to take it."""
+    """The first task, role by role from the end of the board, that one of its role's runners can take now."""
+    available = Availability(board, limits if limits is not None else {}, readiness)
     for role in board.queue_roles:
         task = queue.next_task(board, strategy, role, stuck)
         if task is None:
             continue
-        assignment = assignments[role.key]
-        primary = _ready(assignment.provider, readiness, board)
-        selected, note = _quota_selection(assignment, primary, claude_pause)
-        if (access := _ready(selected.provider, readiness, board)) is not None:
-            return RunnableJob(role, task, selected, access, note)
+        chosen = selection(assignments[role.key], available)
+        if chosen is not None:
+            assignment, access, note = chosen
+            return RunnableJob(role, task, assignment, access, note)
     return None
 
 
@@ -192,8 +253,8 @@ def launch(job: RunnableJob, lock: int, board: Board, strategy: Strategy) -> Run
     except OSError as error:
         say(f"caffeinate: {error}")
     say(f"{task.place}: задача {task.label} → {assignment.label}, журнал {log.name}")
-    if job.quota_note:
-        say(f"{role.title}: {job.quota_note}")
+    if job.note:
+        say(f"{role.title}: {job.note}")
     record = RunRecord(
         role=role.key, place=task.place, task=task.key, label=task.label, fingerprint=fingerprint,
         provider=assignment.provider, model=assignment.model, effort=assignment.effort,
@@ -212,9 +273,10 @@ def finish(
     moved = fingerprint != run.record.fingerprint
     place, label = run.task.place, run.task.label
     if limit is not None:
-        # Not the task's fault: it is taken again once the window resets.
-        reset = f", сброс до {datetime.fromtimestamp(limit.resets_at):%d.%m %H:%M}" if limit.resets_at else ""
-        say(f"{place}: задача {label} — кончился лимит подписки (код {code}){reset}")
+        # Not the task's fault: it is taken again on the other runner, or once the window resets.
+        reset = f", сброс до {reset_time(limit)}" if limit.resets_at else ""
+        name = runners.NAMES.get(run.record.provider, run.record.provider)
+        say(f"{place}: задача {label} — кончился лимит {name} (код {code}){reset}; задача остаётся в очереди")
     elif moved:
         say(f"{place}: задача {label} — прогон закончен (код {code})")
     else:
@@ -245,25 +307,24 @@ def serve(
     try:
         while True:
             if run is not None and run.process.poll() is not None:
-                limited = limit_hit(logs, run.record)
+                limited = with_reset(limit_hit(logs, run.record))
                 state.last, state.run, run = finish(run, stuck, strategy, limited), None, None
-                _remember_limit(state, limited)
+                _remember_limit(state, state.last.provider, limited)
             elif run is None and state.run is not None and not is_held(logs, BOARD_LOCK):
                 # The run an earlier daemon started has ended.
-                limited = limit_hit(logs, state.run)
+                limited = with_reset(limit_hit(logs, state.run))
+                if limited is not None:
+                    say(f"{state.run.place}: задача {state.run.label} — прогон кончился на лимите: "
+                        f"{limit_message(state.run.provider, limited)}")
+                _remember_limit(state, state.run.provider, limited)
                 state.last, state.run = replace(state.run, finished=now()), None
-                _remember_limit(state, limited)
-            pause = current_pause(state)
-            if state.paused_until is not None and pause is None:
-                say("лимит подписки Claude сброшен — снова беру её задачи")
-                state.paused_until = state.paused_window = None
+            _forget_reset_limits(state)
             free = run is None and state.run is None
             if free and (lock := try_lock(logs)) is not None:
                 try:
                     readiness: dict[runners.Provider, runners.Readiness] = {}
-                    if pause is not None:
-                        readiness["claude"] = runners.Readiness(pause_message(pause))
-                    job = runnable_job(board, strategy, stuck, assignments, readiness, claude_pause=pause)
+                    # A task whose run has just run out of its runner is taken again at once on the other one.
+                    job = runnable_job(board, strategy, stuck, assignments, readiness, limits=state.limits)
                     failures = {provider: ready.message for provider, ready in readiness.items() if ready.access is None}
                     for provider, message in failures.items():
                         if last_failures.get(provider) != message:
@@ -284,9 +345,9 @@ def serve(
             if once:
                 if run is not None:
                     run.process.wait()
-                    limited = limit_hit(logs, run.record)
+                    limited = with_reset(limit_hit(logs, run.record))
                     state.last, state.run = finish(run, stuck, strategy, limited), None
-                    _remember_limit(state, limited)
+                    _remember_limit(state, state.last.provider, limited)
                 return 0
             time.sleep(interval)
     except KeyboardInterrupt:

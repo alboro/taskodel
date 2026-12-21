@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 alboro <alboro@users.noreply.github.com>
 
-"""Read board run events and probe current Claude subscription limits."""
+"""Read board run events, Codex's own session logs, and probe current Claude subscription limits."""
 
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -16,6 +18,28 @@ from . import runners
 
 
 FIVE_HOUR_WINDOW = "five_hour"
+SEVEN_DAY_WINDOW = "seven_day"
+#: Codex's windows by their length in minutes, named as Claude names its own.
+CODEX_WINDOWS = {300: FIVE_HOUR_WINDOW, 10080: SEVEN_DAY_WINDOW}
+#: «You’ve hit your usage limit. … try again at 2:55 AM.»: the ChatGPT subscription is spent
+#: (or a workspace's credits and spend cap, in Codex's other words for it).
+CODEX_USAGE_LIMIT = re.compile(
+    r"hit your usage limit|reached your usage limit|usage limit reached|out of credits|hit your spend cap"
+    r"|reached your spend limit",
+    re.IGNORECASE,
+)
+#: «try again at 2:55 AM» (the same day) or «try again at Dec 22nd, 2026 2:55 AM»: Codex's local time.
+CODEX_RETRY_AT = re.compile(
+    r"try again at\s+(?:(?P<month>[A-Za-z]{3})[A-Za-z]*\.?\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?,?\s+(?P<year>\d{4}),?"
+    r"\s+(?:at\s+)?)?(?P<hour>\d{1,2}):(?P<minute>\d{2})(?:\s*(?P<half>[AaPp])\.?[Mm]\.?)?",
+    re.IGNORECASE,
+)
+#: «try again in 2 days 3 hours 5 minutes»: older versions of Codex.
+CODEX_RETRY_IN = re.compile(r"try again in\s+(?P<span>[^.]*)", re.IGNORECASE)
+SPAN_PART = re.compile(r"(\d+)\s*(day|hour|hr|minute|min|second|sec)", re.IGNORECASE)
+SPAN_SECONDS = {"day": 86400, "hour": 3600, "hr": 3600, "minute": 60, "min": 60, "second": 1, "sec": 1}
+MONTHS = {name: number for number, name in enumerate(
+    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), start=1)}
 
 
 @dataclass(frozen=True)
@@ -34,6 +58,8 @@ class SubscriptionUse:
 
 @dataclass(frozen=True)
 class LimitHit:
+    """A runner's spent subscription: when it resets (Unix time; 0 — the runner did not say) and its window."""
+
     resets_at: int
     window: str | None
 
@@ -55,6 +81,31 @@ class Activity:
     cost_usd: float | None
     subscription: SubscriptionUse | None = None
     limit_hit: LimitHit | None = None
+
+
+@dataclass(frozen=True)
+class CodexUse:
+    """How much of Codex's windows was spent, as the newest session of the board's Codex profile last saw it.
+
+    ``codex exec --json`` tells nothing of the windows; Codex's own session log does
+    (``rate_limits`` of its ``token_count`` events), as of the time of that session.
+    """
+
+    #: When the session saw it: Unix time.
+    seen_at: int
+    use: SubscriptionUse
+
+    def limit(self, moment: float) -> LimitHit | None:
+        """A window spent to the end that has not reset by *moment*: Codex is limited until then."""
+        spent = [
+            LimitHit(resets, window)
+            for window, used, resets in (
+                (FIVE_HOUR_WINDOW, self.use.five_hour, self.use.five_hour_resets),
+                (SEVEN_DAY_WINDOW, self.use.seven_day, self.use.seven_day_resets),
+            )
+            if used is not None and used >= 1 and resets > moment
+        ]
+        return max(spent, key=lambda hit: hit.resets_at, default=None)
 
 
 @dataclass(frozen=True)
@@ -130,9 +181,54 @@ CODEX_TOOLS = {
 }
 
 
-def _codex_activity(events: Iterable[dict]) -> Activity:
+def codex_reset(message: str, written: datetime) -> int | None:
+    """When the Codex limit of *message* lifts: Unix time, or ``None`` when the message does not say.
+
+    Codex names the local time: «try again at 2:55 AM» on the day of the message, «try again at
+    Dec 22nd, 2026 2:55 AM» on another day; older versions «try again in 2 days 3 hours 5 minutes».
+    *written* is when the message was written: a bare time is the first such moment from then on.
+    """
+    at = CODEX_RETRY_AT.search(message)
+    if at:
+        hour, minute = int(at["hour"]), int(at["minute"])
+        if at["half"]:
+            if not 1 <= hour <= 12:
+                return None
+            hour = hour % 12 + (12 if at["half"].lower() == "p" else 0)
+        if hour > 23 or minute > 59:
+            return None
+        if at["year"]:
+            month = MONTHS.get(at["month"].lower())
+            try:
+                moment = datetime(int(at["year"]), month or 0, int(at["day"]), hour, minute)
+            except ValueError:
+                return None
+            return int(moment.timestamp())
+        moment = written.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if moment + timedelta(minutes=1) <= written:  # the minute has passed today: it is tomorrow's
+            moment += timedelta(days=1)
+        return int(moment.timestamp())
+    within = CODEX_RETRY_IN.search(message)
+    if within:
+        span = within["span"]
+        seconds = sum(int(number) * SPAN_SECONDS[unit.lower()] for number, unit in SPAN_PART.findall(span))
+        if not seconds and "less than a minute" in span.lower():
+            seconds = 60
+        if seconds:
+            return int((written + timedelta(seconds=seconds)).timestamp())
+    return None
+
+
+def codex_limit(message: str, written: datetime) -> LimitHit | None:
+    """The Codex usage limit *message* reports, with its reset if it names one (0 — it does not)."""
+    if not CODEX_USAGE_LIMIT.search(message):
+        return None
+    return LimitHit(codex_reset(message, written) or 0, None)
+
+
+def _codex_activity(events: Iterable[dict], written: datetime) -> Activity:
     tools_seen: set[str] = set()
-    last_tool = last_text = result = error = None
+    last_tool = last_text = result = error = hit = None
     for event in events:
         event_type = event.get("type")
         if event_type in ("item.started", "item.updated", "item.completed"):
@@ -146,19 +242,88 @@ def _codex_activity(events: Iterable[dict]) -> Activity:
                 last_tool = f"{kind}: {_short(detail, 120)}" if detail else kind
             elif event_type == "item.completed" and kind == "agent_message":
                 last_text = item["text"]
-        elif event_type == "turn.completed" and last_text:
-            result = _short(last_text, 400)
-        elif event_type == "turn.failed":
-            result = _short(event["error"]["message"], 400)
-        elif event_type == "error":
-            error = _short(event["message"], 400)
-    return Activity(len(tools_seen), last_tool, _short(last_text) if last_text else None, result or error, None)
+        elif event_type == "turn.completed":
+            hit = None
+            if last_text:
+                result = _short(last_text, 400)
+        elif event_type in ("turn.failed", "error"):
+            message = str((event.get("error") or {}).get("message", "") if event_type == "turn.failed"
+                          else event.get("message", ""))
+            hit = codex_limit(message, written) or hit
+            if event_type == "turn.failed":
+                result = _short(message, 400)
+            else:
+                error = _short(message, 400)
+    return Activity(len(tools_seen), last_tool, _short(last_text) if last_text else None, result or error, None,
+                    limit_hit=hit)
 
 
 def activity(log: Path, provider: runners.Provider = "claude") -> Activity:
     with log.open(encoding="utf-8", errors="replace") as stream:
         events = _events(stream)
-        return _codex_activity(events) if provider == "codex" else _claude_activity(events)
+        if provider == "codex":
+            # A bare «try again at 2:55 AM» is counted from when the log was last written: the run's end.
+            return _codex_activity(events, datetime.fromtimestamp(log.stat().st_mtime))
+        return _claude_activity(events)
+
+
+def _unix_time(text: object) -> int | None:
+    try:
+        return int(datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp())
+    except ValueError:
+        return None
+
+
+#: How many of Codex's newest sessions ``codex_use`` looks through for one that saw the windows.
+CODEX_SESSIONS_READ = 5
+
+
+def codex_use(codex_home: Path | None) -> CodexUse | None:
+    """Codex's windows as the newest session of the board's profile that saw them; ``None`` — none did.
+
+    Only reads ``<codex_home>/sessions``: a run of Codex writes its session there. A session that
+    ran into the limit tells nothing of its windows: an earlier one is read then.
+    """
+    sessions = codex_home / "sessions" if codex_home is not None else None
+    if sessions is None or not sessions.is_dir():
+        return None
+    newest = sorted(sessions.rglob("rollout-*.jsonl"), key=lambda path: path.name, reverse=True)
+    for session in newest[:CODEX_SESSIONS_READ]:
+        seen = _codex_session_use(session)
+        if seen is not None:
+            return seen
+    return None
+
+
+def _codex_session_use(session: Path) -> CodexUse | None:
+    seen: CodexUse | None = None
+    try:
+        with session.open(encoding="utf-8", errors="replace") as stream:
+            for event in _events(line for line in stream if '"rate_limits"' in line):
+                payload = event.get("payload")
+                limits = payload.get("rate_limits") if isinstance(payload, dict) else None
+                if not isinstance(limits, dict):
+                    continue
+                windows = {}
+                for name in ("primary", "secondary"):
+                    window = limits.get(name)
+                    if isinstance(window, dict) and window.get("window_minutes") in CODEX_WINDOWS:
+                        windows[CODEX_WINDOWS[window["window_minutes"]]] = window
+                at = _unix_time(event.get("timestamp"))
+                if not windows or at is None:
+                    continue
+                five, week = windows.get(FIVE_HOUR_WINDOW) or {}, windows.get(SEVEN_DAY_WINDOW) or {}
+                seen = CodexUse(at, SubscriptionUse(
+                    _fraction(five.get("used_percent")), int(five.get("resets_at") or 0),
+                    _fraction(week.get("used_percent")), int(week.get("resets_at") or 0),
+                ))
+    except OSError:
+        return None
+    return seen
+
+
+def _fraction(percent: object) -> float | None:
+    return float(percent) / 100 if isinstance(percent, (int, float)) else None
 
 
 def probe_claude_quota(model: str, access: runners.Access) -> ClaudeQuota:

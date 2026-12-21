@@ -161,6 +161,35 @@ def rate_limit(status: str, resets_at: int, window: str = "five_hour") -> str:
     })
 
 
+#: The ChatGPT subscription's message when Codex has run out of it (21 Dec 2026, a real run).
+CODEX_LIMIT_MESSAGE = (
+    "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit "
+    "https://chatgpt.com/settings/usage to purchase more credits or try again at 2:55 AM."
+)
+
+#: The whole log of that run: ``codex exec --json`` ended on the limit before it did anything.
+CODEX_LIMIT_LOG = "\n".join([
+    "Reading additional input from stdin. Close stdin to start the turn.",
+    event(type="thread.started", thread_id="01a29595-03c8-7010-8471-9d8b343bfcc1"),
+    event(type="item.completed", item={
+        "id": "item_0", "type": "error", "severity": "warning",
+        "message": "Loaded only 32768 of 33359 bytes from `AGENTS.md` in environment `local` under the "
+                   "32768-byte project instruction budget.",
+    }),
+    event(type="turn.started"),
+    event(type="error", message=CODEX_LIMIT_MESSAGE),
+    event(type="turn.failed", error={"message": CODEX_LIMIT_MESSAGE}),
+]) + "\n"
+
+
+def codex_rate_limits(timestamp: str, primary: dict | None, secondary: dict | None) -> str:
+    """One ``token_count`` line of a Codex session log (``<codex_home>/sessions/…/rollout-*.jsonl``)."""
+    return event(timestamp=timestamp, type="event_msg", payload={
+        "type": "token_count", "info": None,
+        "rate_limits": {"limit_id": "codex", "primary": primary, "secondary": secondary, "plan_type": "plus"},
+    })
+
+
 class EndedProcess:
     """A run that has already ended."""
 

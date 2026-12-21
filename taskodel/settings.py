@@ -59,14 +59,27 @@ class Role:
         return bool(self.presets)
 
     def assignment(self, name: str | None = None) -> Assignment:
-        """The preset *name* (the role's default without a name), with the quota switch of the role."""
+        """The preset *name* (the role's default without a name), with the quota switch and the standby of the role."""
         chosen = name or self.default
         if chosen not in self.presets:
             raise SettingsError(f"{self.key} — доступны {', '.join(self.presets)}, получено {chosen!r}")
         assignment = self.presets[chosen]
-        if self.quota is not None and assignment.provider == "claude":
-            return replace(assignment, quota_fallback=self.quota)
-        return assignment
+        quota = self.quota if self.quota is not None and assignment.provider == "claude" else None
+        return replace(assignment, quota_fallback=quota, standby=self.standby(assignment))
+
+    def standby(self, playing: Assignment) -> Assignment | None:
+        """The role's preset on the other runner: it plays while *playing*'s runner is limited or not ready.
+
+        The preset of ``quota_switch_to`` when the quota switch applies; else the role's default, when it
+        is on the other runner; else the first preset of the other runner in the order of the file.
+        ``None`` — the role has no preset on another runner and waits for its own.
+        """
+        if self.quota is not None and playing.provider == "claude":
+            return self.quota.assignment
+        default = self.presets.get(self.default or "")
+        if default is not None and default.provider != playing.provider:
+            return default
+        return next((preset for preset in self.presets.values() if preset.provider != playing.provider), None)
 
 
 @dataclass(frozen=True)

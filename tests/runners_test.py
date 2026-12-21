@@ -8,6 +8,7 @@ The board runs under an account pinned for it, while the CLI stays the person's 
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -145,7 +146,22 @@ def test_codex_uses_an_isolated_chatgpt_login_for_both_probe_and_launch(runners,
     assert "--approve-for-me" in command
     assert command[command.index("--model") + 1] == "gpt-6.2-sol"
     assert 'model_reasoning_effort="high"' in command
+    # The project's instructions are read whole, not cut at Codex's 32 KiB.
+    assert f"project_doc_max_bytes={runners.CODEX_PROJECT_DOC_MAX_BYTES}" in command
+    assert command[command.index(f"project_doc_max_bytes={runners.CODEX_PROJECT_DOC_MAX_BYTES}") - 1] == "-c"
+    assert runners.CODEX_PROJECT_DOC_MAX_BYTES >= 1 << 20
     assert command[-1].startswith("Ты — реализатор.")
+
+
+def test_a_recorded_assignment_keeps_its_standby(runners):
+    assignment = runners.Assignment(
+        "claude", "sonnet", "high", runners.QuotaFallback(20, "gpt-6.2-sol", "high"),
+        runners.Assignment("codex", "gpt-6.2-sol", "high"),
+    )
+
+    assert runners.recorded_assignment(asdict(assignment)) == assignment
+    # A daemon of an earlier version recorded no standby.
+    assert runners.recorded_assignment({"provider": "claude", "model": "opus", "effort": "high"}).standby is None
 
 
 def test_codex_does_not_accept_an_api_key_login(runners, tmp_path, monkeypatch):

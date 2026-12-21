@@ -9,7 +9,10 @@ daemon itself is meant to be on all the time.
 
 from __future__ import annotations
 
-from tests.support import ONE_ROLE_INI, event
+import json
+from datetime import datetime
+
+from tests.support import ONE_ROLE_INI, codex_rate_limits, event
 
 
 def _lines(project, settings, status, assignments=None):
@@ -44,8 +47,11 @@ def test_status_names_the_run_its_last_step_and_what_comes_next(project, daemon,
     assert lines[1] == "Демон: не запущен"
     assert lines[2] == "launchd: выключен"
     assert lines[3].startswith("Claude: токен доски недоступен")
-    assert "Роли: ревьюер — claude opus/high, реализатор — claude sonnet/high (при остатке за 5 ч < 20 % — " \
-           "codex gpt-6.2-sol/high), планировщик — claude opus/xhigh" in lines
+    assert lines[4].startswith("Codex: нужен вход в ChatGPT для доски")
+    assert ("Роли: ревьюер — claude opus/high (запасной — codex gpt-6.2-astra/high), реализатор — claude sonnet/high "
+            "(запасной — codex gpt-6.2-sol/high, он же при остатке за 5 ч < 20 %), "
+            "планировщик — claude opus/xhigh (запасной — codex gpt-6.2-astra/xhigh)") in lines
+    assert "Лимиты: Claude — не исчерпан, Codex — не исчерпан" in lines
     assert any(line.startswith("Прогон: 4-review, задача 287 (claude opus/xhigh), идёт 0 мин") for line in lines)
     assert "  вызовов инструментов: 1; последний — Bash: Read the task's diff" in lines
     assert "Дальше по очереди: 2-plan/204-a.md (раннер недоступен)" in lines
@@ -117,6 +123,61 @@ def test_status_tells_the_subscription_use_and_the_price_only_as_an_estimate(pro
     assert any(line.startswith("Подписка Claude: за 5 часов израсходовано 10 % (сброс ")
                and "за неделю израсходовано 9 %" in line
                for line in lines)
+
+
+# Both runners' limits, and where a task goes while its role's own runner is spent.
+def test_status_tells_each_runner_s_limit_and_where_the_next_tasks_go(project, daemon, state, settings, status,
+                                                                      activity, runners, monkeypatch):
+    project.task("4-review", "287-b.md")
+    project.task("3-code", "300-c.md", plan=True)
+    monkeypatch.setattr(runners, "check", lambda provider, accounts, identify=False:
+                        runners.Readiness(f"{provider}: готов", runners.Access(provider, {})))
+    claude = activity.LimitHit(int(daemon.time.time()) + 3600, "five_hour")
+    state.save_state(project.logs, state.State(limits={"claude": claude}))
+
+    lines = _lines(project, settings, status, settings.assignments(project.board(), {"realizator": "codex"}))
+
+    assert f"Лимиты: Claude — исчерпан до {daemon.reset_time(claude)}, Codex — не исчерпан" in lines
+    assert "Дальше по очереди: 4-review/287-b.md (пойдёт на Codex), 3-code/300-c.md" in lines
+
+
+# A limit the daemon has learned and that has reset since is not shown.
+def test_a_limit_that_has_reset_is_not_shown(project, daemon, state, settings, status, activity):
+    gone = activity.LimitHit(int(daemon.time.time()) - daemon.RESUME_MARGIN_SECONDS - 1, None)
+    state.save_state(project.logs, state.State(limits={"codex": gone}))
+
+    assert "Лимиты: Claude — не исчерпан, Codex — не исчерпан" in _lines(project, settings, status)
+
+
+# The state file of a daemon of an earlier version had Claude's limit alone.
+def test_an_earlier_state_file_s_claude_pause_is_claude_s_limit(project, daemon, state, settings, status, activity):
+    resets_at = int(daemon.time.time()) + 600
+    project.logs.mkdir()
+    (project.logs / "state.json").write_text(json.dumps({
+        "stuck": {}, "paused_until": resets_at, "paused_window": "five_hour", "assignments": {
+            "realizator": {"provider": "claude", "model": "sonnet", "effort": "high",
+                           "quota_fallback": {"below_percent": 20, "model": "gpt-6.2-sol", "effort": "high"}},
+        },
+    }), encoding="utf-8")
+
+    assert state.load_state(project.logs).limits == {"claude": activity.LimitHit(resets_at, "five_hour")}
+    assert any(line.startswith("Лимиты: Claude — исчерпан до ") for line in _lines(project, settings, status))
+
+
+def test_status_tells_codex_use_from_its_own_session_log(project, daemon, settings, status, home):
+    soon = int(daemon.time.time()) + 3600
+    session = home / ".codex-demo-board" / "sessions" / "2026" / "12" / "15" / "rollout-2026-12-15T02-31-46-x.jsonl"
+    session.parent.mkdir(parents=True)
+    session.write_text(codex_rate_limits(
+        "2026-12-15T00:46:37.428Z", {"used_percent": 14.0, "window_minutes": 300, "resets_at": soon},
+        {"used_percent": 2.0, "window_minutes": 10080, "resets_at": 1},  # reset long ago: not shown
+    ) + "\n", encoding="utf-8")
+
+    lines = _lines(project, settings, status)
+
+    seen = datetime.fromisoformat("2026-12-15T00:46:37.428+00:00").astimezone()
+    assert (f"Подписка Codex (по сессии {seen:%d.%m %H:%M}): за 5 часов израсходовано 14 % "
+            f"(сброс {datetime.fromtimestamp(soon):%d.%m %H:%M})") in lines
 
 
 def test_status_shows_the_active_assignment_instead_of_the_default(project, daemon, state, settings, status):

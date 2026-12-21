@@ -133,9 +133,15 @@ lowercase Latin letter followed by letters, digits and `_`; the board's words
 | `deps_reached` | where the tasks named in «Зависит от» (depends on) must already be for the role to take a task: a role key (that role or a later one) or `done`; no key, no dependency check | no |
 | `needs_section` | the section without which the role does not take a task: its heading without `## ` (`Технический план` stands for the section `## Технический план`) | no |
 | `default` | the default preset; present exactly when there are presets | if there are `preset.*` keys |
-| `preset.<name>` | a preset: `<runner> <model> <effort>`, where the runner is `claude` or `codex`. A role without presets is played by a person: the daemon never runs it | no |
+| `preset.<name>` | a preset: `<runner> <model> <effort>`, where the runner is `claude` or `codex`. A role without presets is played by a person: the daemon never runs it. A preset on the other runner stands by (see «Limits and the standby preset» below) | no |
 | `quota_below` | a percentage: when less than this is left of Claude's five-hour window, the role plays on Codex | no, only together with `quota_switch_to` |
-| `quota_switch_to` | the Codex preset of the same role to switch to | no, only together with `quota_below` |
+| `quota_switch_to` | the Codex preset of the same role to switch to; it is also the role's standby preset | no, only together with `quota_below` |
+
+**The standby preset.** A role that has presets on both runners plays on the other runner
+while its own one cannot: its subscription is spent, or it is not ready. The standby is
+the `quota_switch_to` preset when there is one; otherwise the role's `default`, if it is on
+the other runner (as with `--realizator=codex`); otherwise the first preset of the other
+runner in the order of the file. No key is needed for it.
 
 ### The strategy's section: `[folders]`
 
@@ -234,19 +240,35 @@ while `taskodel.ini` stays the same.
 - **No running in circles.** If a task's fingerprint (`fingerprint`) is the same after
   its run, the task is skipped until somebody changes it. This survives a restart
   (`state.json`).
-- **Claude's limit.** A run that hits the subscription's limit does not mark its task:
-  the Claude queue waits for the window to reset. For a role with `quota_below` and
-  `quota_switch_to`, a short request to Claude comes first: if less than the threshold
-  is left, or the five-hour window is used up, the role's Codex preset plays. If Claude
-  does not tell what is left, the chosen preset plays.
-- **A runner that is not available** (no token, no Codex sign-in, no CLI): its tasks
-  wait while the other runners' tasks go on; `status` gives the reason.
+- **Limits and the standby preset.** A run that ends on its runner's subscription limit
+  does not mark its task: Claude's rejected `rate_limit_event`, or Codex's «You've hit
+  your usage limit … try again at 2:55 AM». The runner rests until its window resets, plus
+  a minute: the time comes from the run's log (Codex writes a local time, read as the
+  next such moment; a limit without a time rests the runner for 30 minutes). Meanwhile
+  each role plays on its standby preset, and the task that has just run out is taken again
+  at once on the other runner. When both runners are spent, the task waits for whichever
+  resets first and goes to it. A role whose presets are all on one runner waits for that
+  runner's reset. Codex's own session logs (`<codex_home>/sessions`) are read too: when
+  the newest session that saw Codex's windows found one used up, Codex rests until it
+  resets, before any run. `state.json` keeps each runner's reset; `status` shows both
+  («Лимиты»), how much of Codex's windows its last session saw spent, and where a waiting
+  task goes.
+- **The quota switch.** For a role with `quota_below` and `quota_switch_to`, while both
+  runners can play, a short request to Claude comes first: if less than the threshold is
+  left of the five-hour window, the role's Codex preset plays. If Claude does not tell
+  what is left, the chosen preset plays. If Codex is spent or not ready, Claude plays and
+  is not asked.
+- **A runner that is not available** (no token, no Codex sign-in, no CLI): a role plays
+  on its standby preset, or waits while the other runners' tasks go on; `status` gives
+  the reason.
 - **Accounts.** Claude runs under the project's token; sign-ins that would override the
   token (`ANTHROPIC_API_KEY` and the like) are removed from the run's environment.
   Codex runs in its own `codex_home` profile, and a sign-in with an API key is not
   accepted.
 - **Permissions.** Claude runs with `--permission-mode auto`, Codex with
   `--approve-for-me`.
+- **A project's instructions are read whole.** Codex reads only 32 KiB of `AGENTS.md`
+  by default; a run passes `-c project_doc_max_bytes=1048576`.
 - **Claude's output style** is `default`, not an explanatory one: blocks nobody reads
   spend the limit.
 - **The Mac does not sleep** while a run is going.

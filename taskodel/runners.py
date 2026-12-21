@@ -21,6 +21,8 @@ from . import board_command
 
 Provider = Literal["claude", "codex"]
 PROVIDERS = ("claude", "codex")
+#: How a runner is called in what the daemon says.
+NAMES = {"claude": "Claude", "codex": "Codex"}
 SECRET_KINDS = ("keychain", "env")
 TOKEN_SHAPE = re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}")
 CLAUDE_LOGIN_OVERRIDES = (
@@ -30,6 +32,9 @@ CLAUDE_LOGIN_OVERRIDES = (
 CODEX_LOGIN_OVERRIDES = ("OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN")
 DESKTOP_CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
 PROBE_TIMEOUT = 5
+#: Codex reads only 32 KiB of a project's instructions (AGENTS.md) by default and drops the rest:
+#: a run reads them whole.
+CODEX_PROJECT_DOC_MAX_BYTES = 1 << 20
 
 
 @dataclass(frozen=True)
@@ -76,6 +81,8 @@ class Assignment:
     model: str
     effort: str
     quota_fallback: QuotaFallback | None = None
+    #: The role's preset on the other runner: it plays while this one's runner is limited or not ready.
+    standby: Assignment | None = None
 
     @property
     def label(self) -> str:
@@ -83,8 +90,11 @@ class Assignment:
 
 
 def recorded_assignment(data: dict) -> Assignment:
-    quota = data.get("quota_fallback")
-    return Assignment(data["provider"], data["model"], data["effort"], QuotaFallback(**quota) if quota else None)
+    quota, standby = data.get("quota_fallback"), data.get("standby")
+    return Assignment(
+        data["provider"], data["model"], data["effort"], QuotaFallback(**quota) if quota else None,
+        recorded_assignment(standby) if standby else None,
+    )
 
 
 @dataclass(frozen=True)
@@ -118,6 +128,7 @@ def command(assignment: Assignment, executable: str, prompt: str, name: str) -> 
         return [
             *codex_cli(executable), "exec", "--approve-for-me", "--json",
             "--model", assignment.model, "-c", f"model_reasoning_effort={json.dumps(assignment.effort)}",
+            "-c", f"project_doc_max_bytes={CODEX_PROJECT_DOC_MAX_BYTES}",
             prompt,
         ]
     return [

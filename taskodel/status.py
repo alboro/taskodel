@@ -6,13 +6,14 @@
 from __future__ import annotations
 
 import subprocess
+import time
 from collections.abc import Mapping
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
 from . import activity, queue, runners
-from .daemon import BOARD_LOCK, DAEMON_LOCK, current_pause, is_held, pause_message
+from .daemon import BOARD_LOCK, DAEMON_LOCK, active_limits, is_held, reset_time
 from .settings import Board, Role
 from .state import RunRecord, load_state
 from .strategy import Strategy, Task
@@ -37,14 +38,36 @@ def unpushed(project_dir: Path, remote: str, branch: str) -> int | None:
     return int(done.stdout) if done.returncode == 0 else None
 
 
-def _subscription_line(use: activity.SubscriptionUse) -> str:
+def _subscription_parts(use: activity.SubscriptionUse, since: float = 0) -> list[str]:
+    """How much of each window is spent; a window that has reset by *since* (when given) is left out."""
     windows = (("5 часов", use.five_hour, use.five_hour_resets), ("неделю", use.seven_day, use.seven_day_resets))
     parts = []
     for window, used, resets in windows:
-        if used is not None:
+        if used is not None and not (since and resets <= since):
             reset = f" (сброс {datetime.fromtimestamp(resets):%d.%m %H:%M})" if resets else ""
             parts.append(f"за {window} израсходовано {round(used * 100)} %{reset}")
-    return "Подписка Claude: " + ", ".join(parts)
+    return parts
+
+
+def _subscription_line(use: activity.SubscriptionUse) -> str:
+    return "Подписка Claude: " + ", ".join(_subscription_parts(use))
+
+
+def _codex_use_line(seen: activity.CodexUse, moment: float) -> str | None:
+    """Codex's windows as its last session saw them; ``None`` — every one of them has reset since."""
+    parts = _subscription_parts(seen.use, since=moment)
+    when = f"{datetime.fromtimestamp(seen.seen_at):%d.%m %H:%M}"
+    return f"Подписка Codex (по сессии {when}): " + ", ".join(parts) if parts else None
+
+
+def _limits_line(providers: list[str], limits: Mapping[str, activity.LimitHit]) -> str:
+    """Whose subscription is spent and until when, for each runner the daemon's roles may play on."""
+    parts = []
+    for provider in providers:
+        hit = limits.get(provider)
+        told = f"исчерпан до {reset_time(hit)}" if hit else "не исчерпан"
+        parts.append(f"{runners.NAMES.get(provider, provider)} — {told}")
+    return "Лимиты: " + ", ".join(parts)
 
 
 def _since(iso: str) -> str:
@@ -57,9 +80,15 @@ def _run_name(record: RunRecord) -> str:
 
 
 def _role_label(role: Role, assignment: runners.Assignment) -> str:
-    fallback = assignment.quota_fallback
-    quota = f" (при остатке за 5 ч < {fallback.below_percent} % — {fallback.assignment.label})" if fallback else ""
-    return f"{role.title} — {assignment.label}{quota}"
+    fallback, standby = assignment.quota_fallback, assignment.standby
+    if standby is not None:
+        quota = f", он же при остатке за 5 ч < {fallback.below_percent} %" if fallback else ""
+        extra = f" (запасной — {standby.label}{quota})"
+    elif fallback is not None:  # what a daemon of an earlier version recorded
+        extra = f" (при остатке за 5 ч < {fallback.below_percent} % — {fallback.assignment.label})"
+    else:
+        extra = ""
+    return f"{role.title} — {assignment.label}{extra}"
 
 
 def _shown_wait(task: Task) -> str:
@@ -67,21 +96,34 @@ def _shown_wait(task: Task) -> str:
     return wait if len(wait) <= OWNER_WAIT_SHOWN else wait[: OWNER_WAIT_SHOWN - 1].rstrip() + "…"
 
 
+def _waiting_reason(
+    assignment: runners.Assignment, limits: Mapping[str, activity.LimitHit], ready: Mapping[str, runners.Readiness],
+) -> str:
+    """Why a task does not go to its role's own preset now, or ``""``; as the daemon chooses, but with no probe."""
+    def can(provider: str) -> bool:
+        return provider not in limits and bool(ready[provider].access)
+
+    if can(assignment.provider):
+        return ""
+    standby = assignment.standby
+    if standby is not None and can(standby.provider):
+        return f"пойдёт на {runners.NAMES.get(standby.provider, standby.provider)}"
+    spent = [limits[preset.provider] for preset in (assignment, standby) if preset and preset.provider in limits]
+    if spent:
+        return f"ждёт сброса лимита до {reset_time(min(spent, key=lambda hit: hit.resets_at))}"
+    return "раннер недоступен"
+
+
 def _what_comes_next(
     board: Board, strategy: Strategy, assignments: Mapping[str, runners.Assignment],
-    stuck: Mapping[str, str], running: RunRecord | None, pause: activity.LimitHit | None,
+    stuck: Mapping[str, str], running: RunRecord | None, limits: Mapping[str, activity.LimitHit],
     ready: Mapping[str, runners.Readiness],
 ) -> str:
     waiting = []
     for role, task in queue.queue(board, strategy, stuck):
         if running is not None and task.key == running.task:
             continue
-        assignment = assignments[role.key]
-        fallback = assignment.quota_fallback if pause and pause.is_five_hour else None
-        provider = fallback.assignment.provider if fallback else assignment.provider
-        reason = "лимит Claude" if provider == "claude" and pause else ""
-        if not ready[provider].access:
-            reason = "раннер недоступен"
+        reason = _waiting_reason(assignments[role.key], limits, ready)
         waiting.append(f"{task.place}/{task.name}" + (f" ({reason})" if reason else ""))
         if len(waiting) == QUEUE_SHOWN:
             break
@@ -123,14 +165,20 @@ def status_lines(
         else "launchd: выключен"
     )
     providers = dict.fromkeys(assignment.provider for assignment in assignments.values())
+    for assignment in assignments.values():
+        if assignment.standby is not None:
+            providers.setdefault(assignment.standby.provider)
     if any(assignment.quota_fallback for assignment in assignments.values()):
-        providers["codex"] = None
+        providers.setdefault("codex")
     ready = {provider: runners.check(provider, board.accounts, identify=True) for provider in providers}
     lines.extend(readiness.message for readiness in ready.values())
     lines.append("Роли: " + ", ".join(_role_label(role, assignments[role.key]) for role in board.queue_roles))
-    pause = current_pause(state)
-    if pause is not None:
-        lines.append(pause_message(pause))
+    moment = time.time()
+    limits = active_limits(state.limits, moment)
+    codex_seen = activity.codex_use(board.accounts.codex_home) if "codex" in providers else None
+    if codex_seen is not None and "codex" not in limits and (learned := codex_seen.limit(moment)):
+        limits["codex"] = learned
+    lines.append(_limits_line([provider for provider in runners.PROVIDERS if provider in providers], limits))
 
     busy = is_held(logs, BOARD_LOCK)
     use: activity.SubscriptionUse | None = None
@@ -166,13 +214,15 @@ def status_lines(
     for key in state.stuck:
         lines.append(f"Пропущена, пока файл не изменится: {key}")
 
-    lines.append(_what_comes_next(board, strategy, assignments, state.stuck, running, pause, ready))
+    lines.append(_what_comes_next(board, strategy, assignments, state.stuck, running, limits, ready))
     owner = queue.waiting_for_owner(board, strategy)
     lines.append(f"Ждут владельца: {len(owner) or 'нет'}")
     lines.extend(f"  {task.place}/{task.name} — {_shown_wait(task)}" for _, task in owner)
 
     if use is not None:
         lines.append(_subscription_line(use))
+    if codex_seen is not None and (codex_line := _codex_use_line(codex_seen, moment)):
+        lines.append(codex_line)
 
     ahead = unpushed(board.project_dir, board.remote, board.branch)
     if ahead:

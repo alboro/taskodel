@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import runners
+from .activity import LimitHit
 from .strategy import Strategy
 
 STATE = "state.json"
@@ -56,15 +57,25 @@ class State:
     last: RunRecord | None = None
     #: Tasks that did not change in their run: key → fingerprint.
     stuck: dict[str, str] = field(default_factory=dict)
-    #: Unix time the Claude subscription window resets after a run ran out of it.
-    paused_until: int | None = None
-    paused_window: str | None = None
+    #: Runner → its spent subscription: until when (Unix time) and the window, from the log of a run
+    #: that ran out of it (or, for Codex, its own session log). Gone once the window resets.
+    limits: dict[str, LimitHit] = field(default_factory=dict)
     #: The assignments of the running daemon, including any startup overrides: role key → who plays it.
     assignments: dict[str, runners.Assignment] = field(default_factory=dict)
 
 
 def _record(value: dict | None) -> RunRecord | None:
     return RunRecord(**value) if value else None
+
+
+def _limits(data: dict) -> dict[str, LimitHit]:
+    limits = {
+        provider: LimitHit(int(given["resets_at"]), given.get("window"))
+        for provider, given in (data.get("limits") or {}).items() if provider in runners.PROVIDERS
+    }
+    if "limits" not in data and data.get("paused_until"):  # a state of an earlier version: Claude's limit only
+        limits["claude"] = LimitHit(int(data["paused_until"]), data.get("paused_window"))
+    return limits
 
 
 def load_state(logs: Path) -> State:
@@ -77,8 +88,7 @@ def load_state(logs: Path) -> State:
             run=_record(data.get("run")),
             last=_record(data.get("last")),
             stuck=dict(data.get("stuck") or {}),
-            paused_until=data.get("paused_until"),
-            paused_window=data.get("paused_window"),
+            limits=_limits(data),
             assignments={role: runners.recorded_assignment(assignment)
                          for role, assignment in (data.get("assignments") or {}).items()},
         )
