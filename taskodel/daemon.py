@@ -3,19 +3,20 @@
 
 """The daemon: a fresh Claude Code or Codex session for each task of a project's board.
 
-Every ``interval`` seconds, when no run is going, the daemon takes the next task of the
-board (``queue.py``) and starts one agent on it. One run at a time on a project: the run
-holds the project's lock (``flock``) until it exits, even when the daemon is stopped or
-restarted. A task that did not change in its run is skipped until somebody changes it, also
-across restarts (``state.json``). A run that ran out of its runner's subscription is not the
-task's fault: the runner rests until its window resets, and the role plays on its preset of
-the other runner meanwhile. Projects do not know of each other: each has its own logs
-folder, its own lock and its own daemon.
+Every ``interval`` seconds the daemon takes the next task of the board (``queue.py``) for
+each lane with no run going and starts one agent on it. One run at a time in a lane: the
+roles of a lane (``lane`` in ``taskodel.ini``; one common lane without it) wait for each
+other, the lanes run side by side, and a task some run is busy with is taken by nobody
+else. The run holds its lane's lock (``locks.py``) until it exits, even when the daemon is
+stopped or restarted. A task that did not change in its run is skipped until somebody
+changes it, also across restarts (``state.json``). A run that ran out of its runner's
+subscription is not the task's fault: the runner rests until its window resets, and the
+role plays on its preset of the other runner meanwhile. Projects do not know of each
+other: each has its own logs folder, its own locks and its own daemon.
 """
 
 from __future__ import annotations
 
-import fcntl
 import os
 import re
 import signal
@@ -27,12 +28,11 @@ from datetime import datetime
 from pathlib import Path
 
 from . import activity, board_command, queue, runners
+from .locks import DAEMON_LOCK, is_held, lane_lock, try_lock
 from .settings import Board, Role
 from .state import RunRecord, State, load_state, now, save_state, stuck_to_keep
 from .strategy import Strategy, Task
 
-BOARD_LOCK = "board"
-DAEMON_LOCK = "daemon"
 #: How long after a runner's subscription window resets the daemon gives it tasks again.
 RESUME_MARGIN_SECONDS = 60
 #: How long a runner rests after a limit whose reset it did not name («try again later»).
@@ -44,25 +44,9 @@ def say(message: str) -> None:
     print(f"{datetime.now():%H:%M:%S} {message}", flush=True)
 
 
-def try_lock(lock_dir: Path, name: str = BOARD_LOCK) -> int | None:
-    """The lock *name* as an open descriptor, or ``None`` while another process holds it."""
-    lock_dir.mkdir(parents=True, exist_ok=True)
-    fd = os.open(lock_dir / f"{name}.lock", os.O_RDWR | os.O_CREAT, 0o644)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(fd)
-        return None
-    return fd
-
-
-def is_held(lock_dir: Path, name: str) -> bool:
-    """Whether another process holds the lock *name* now."""
-    fd = try_lock(lock_dir, name)
-    if fd is None:
-        return True
-    os.close(fd)
-    return False
+def in_flight(task: Task, running: Sequence[RunRecord]) -> bool:
+    """Whether a run is busy with *task*: a run moves its task on (or back) before it ends."""
+    return any(task.key == record.task or task.label == record.label for record in running)
 
 
 def role_prompt(role: Role, task: Task, rules: Sequence[str], locator: str) -> str:
@@ -213,11 +197,18 @@ def selection(
 def runnable_job(
     board: Board, strategy: Strategy, stuck: Mapping[str, str], assignments: Mapping[str, runners.Assignment],
     readiness: dict[runners.Provider, runners.Readiness], *, limits: dict[str, activity.LimitHit] | None = None,
+    lane: str | None = None, running: Sequence[RunRecord] = (),
 ) -> RunnableJob | None:
-    """The first task, role by role from the end of the board, that one of its role's runners can take now."""
+    """The first task, role by role from the end of the board, that one of its role's runners can take now.
+
+    Only the roles of *lane*, when it is given; a task one of the runs *running* is busy with is passed over.
+    """
     available = Availability(board, limits if limits is not None else {}, readiness)
     for role in board.queue_roles:
-        task = queue.next_task(board, strategy, role, stuck)
+        if lane is not None and role.lane != lane:
+            continue
+        task = next((task for task in queue.takeable(board, strategy, role, stuck) if not in_flight(task, running)),
+                    None)
         if task is None:
             continue
         chosen = selection(assignments[role.key], available)
@@ -258,7 +249,7 @@ def launch(job: RunnableJob, lock: int, board: Board, strategy: Strategy) -> Run
     record = RunRecord(
         role=role.key, place=task.place, task=task.key, label=task.label, fingerprint=fingerprint,
         provider=assignment.provider, model=assignment.model, effort=assignment.effort,
-        pid=process.pid, log=log.name, started=now(),
+        pid=process.pid, log=log.name, started=now(), lane=role.lane,
     )
     return Run(role, task, process, lock, record)
 
@@ -288,6 +279,25 @@ def finish(
 # ---------------------------------------------------------------- the loop
 
 
+def _ended(state: State, run: Run, stuck: dict[str, str], strategy: Strategy, logs: Path) -> None:
+    """Record that this daemon's *run* has ended: the last run, and its runner's limit if it ran out of it."""
+    limited = with_reset(limit_hit(logs, run.record))
+    state.last = finish(run, stuck, strategy, limited)
+    state.runs.remove(run.record)
+    _remember_limit(state, state.last.provider, limited)
+
+
+def _ended_unseen(state: State, record: RunRecord, logs: Path) -> None:
+    """Record that a run an earlier daemon started has ended."""
+    limited = with_reset(limit_hit(logs, record))
+    if limited is not None:
+        say(f"{record.place}: задача {record.label} — прогон кончился на лимите: "
+            f"{limit_message(record.provider, limited)}")
+    _remember_limit(state, record.provider, limited)
+    state.last = replace(record, finished=now())
+    state.runs.remove(record)
+
+
 def serve(
     board: Board, strategy: Strategy, assignments: Mapping[str, runners.Assignment], interval: int, once: bool,
 ) -> int:
@@ -302,56 +312,57 @@ def serve(
     state.daemon_pid, state.daemon_started = os.getpid(), now()
     state.assignments = dict(assignments)
     stuck = dict(state.stuck)
-    run: Run | None = None
+    #: Lane → the run this daemon started in it.
+    runs: dict[str, Run] = {}
     last_failures: dict[runners.Provider, str] = {}
     try:
         while True:
-            if run is not None and run.process.poll() is not None:
-                limited = with_reset(limit_hit(logs, run.record))
-                state.last, state.run, run = finish(run, stuck, strategy, limited), None, None
-                _remember_limit(state, state.last.provider, limited)
-            elif run is None and state.run is not None and not is_held(logs, BOARD_LOCK):
-                # The run an earlier daemon started has ended.
-                limited = with_reset(limit_hit(logs, state.run))
-                if limited is not None:
-                    say(f"{state.run.place}: задача {state.run.label} — прогон кончился на лимите: "
-                        f"{limit_message(state.run.provider, limited)}")
-                _remember_limit(state, state.run.provider, limited)
-                state.last, state.run = replace(state.run, finished=now()), None
+            for lane, run in list(runs.items()):
+                if run.process.poll() is not None:
+                    _ended(state, runs.pop(lane), stuck, strategy, logs)
+            for record in list(state.runs):
+                if record.lane not in runs and not is_held(logs, lane_lock(record.lane)):
+                    _ended_unseen(state, record, logs)
             _forget_reset_limits(state)
-            free = run is None and state.run is None
-            if free and (lock := try_lock(logs)) is not None:
+            readiness: dict[runners.Provider, runners.Readiness] = {}
+            for lane in board.lanes:
+                # --once takes one task in all.
+                if (once and runs) or any(record.lane == lane for record in state.runs):
+                    continue
+                lock = try_lock(logs, lane_lock(lane))
+                if lock is None:
+                    continue
                 try:
-                    readiness: dict[runners.Provider, runners.Readiness] = {}
                     # A task whose run has just run out of its runner is taken again at once on the other one.
-                    job = runnable_job(board, strategy, stuck, assignments, readiness, limits=state.limits)
-                    failures = {provider: ready.message for provider, ready in readiness.items() if ready.access is None}
-                    for provider, message in failures.items():
-                        if last_failures.get(provider) != message:
-                            say(message)
-                    last_failures = failures
+                    job = runnable_job(board, strategy, stuck, assignments, readiness, limits=state.limits,
+                                       lane=lane, running=state.runs)
                     if job is not None:
-                        run = launch(job, lock, board, strategy)
-                        state.run = run.record
+                        runs[lane] = launch(job, lock, board, strategy)
+                        state.runs.append(runs[lane].record)
                 except OSError as error:
                     say(f"прогон не запустился ({error})")
                     if once:
                         return 1
                 finally:
-                    if run is None:
+                    if lane not in runs:
                         os.close(lock)
+            failures = {provider: ready.message for provider, ready in readiness.items() if ready.access is None}
+            for provider, message in failures.items():
+                if last_failures.get(provider) != message:
+                    say(message)
+            last_failures = failures
             state.stuck = stuck_to_keep(stuck, strategy)
             save_state(logs, state)
             if once:
-                if run is not None:
+                for lane, run in list(runs.items()):
                     run.process.wait()
-                    limited = with_reset(limit_hit(logs, run.record))
-                    state.last, state.run = finish(run, stuck, strategy, limited), None
-                    _remember_limit(state, state.last.provider, limited)
+                    _ended(state, runs.pop(lane), stuck, strategy, logs)
                 return 0
             time.sleep(interval)
     except KeyboardInterrupt:
-        say(f"демон остановлен; {f'задача {state.run.label} доработает' if state.run else 'прогонов нет'}")
+        going = ", ".join(record.label for record in state.runs)
+        left = f"задача {going} доработает" if len(state.runs) == 1 else f"задачи {going} доработают"
+        say(f"демон остановлен; {left if going else 'прогонов нет'}")
         return 0
     finally:
         signal.signal(signal.SIGTERM, previous)

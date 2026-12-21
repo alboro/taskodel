@@ -36,7 +36,7 @@ def test_status_names_the_run_its_last_step_and_what_comes_next(project, daemon,
     (project.logs / "run.jsonl").write_text(event(type="assistant", message={"content": [
         {"type": "tool_use", "name": "Bash", "input": {"description": "Read the task's diff"}},
     ]}), encoding="utf-8")
-    state.save_state(project.logs, state.State(run=_record(state)))
+    state.save_state(project.logs, state.State(runs=[_record(state)]))
     board_lock = daemon.try_lock(project.logs)  # the run holds the board
     try:
         lines = _lines(project, settings, status)
@@ -56,6 +56,18 @@ def test_status_names_the_run_its_last_step_and_what_comes_next(project, daemon,
     assert "  вызовов инструментов: 1; последний — Bash: Read the task's diff" in lines
     assert "Дальше по очереди: 2-plan/204-a.md (раннер недоступен)" in lines
     assert "Ждут владельца: нет" in lines
+
+
+def test_a_lane_held_by_a_run_the_daemon_did_not_record_is_named(project, daemon, locks, settings, status):
+    held = daemon.try_lock(project.logs, locks.lane_lock("plan"))
+    try:
+        lines = _lines(project, settings, status)
+    finally:
+        daemon.os.close(held)
+
+    assert [line for line in lines if line.startswith("Прогон: ")] == [
+        "Прогон: полоса plan занята, но демон не записал чем",
+    ]
 
 
 # A task waiting for the owner stays in its own place; status gathers them in one list.
@@ -83,7 +95,7 @@ def test_status_tells_a_run_that_ended_while_the_daemon_was_off(project, state, 
                                             encoding="utf-8")
     run = _record(state, role="planner", place="2-plan", task="docs/tasks/2-plan/204-a.md", label="204",
                   fingerprint="before the run")
-    state.save_state(project.logs, state.State(run=run))
+    state.save_state(project.logs, state.State(runs=[run]))
 
     lines = _lines(project, settings, status)
 
@@ -97,7 +109,7 @@ def test_a_task_unchanged_since_a_run_the_daemon_did_not_see_end_did_not_move(pr
     strategy = project.strategy()
     key = "docs/tasks/2-plan/204-a.md"
     run = _record(state, role="planner", place="2-plan", task=key, label="204", fingerprint=strategy.fingerprint(key))
-    state.save_state(project.logs, state.State(run=run))
+    state.save_state(project.logs, state.State(runs=[run]))
 
     lines = _lines(project, settings, status)
 

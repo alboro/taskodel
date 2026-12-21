@@ -18,7 +18,9 @@ SETTINGS_FILE = "taskodel.ini"
 DEFAULT_STRATEGY = "folders"
 BOARD_KEYS = ("project", "strategy", "rules", "logs", "branch", "remote")
 ACCOUNT_KEYS = ("claude_token", "codex_home")
-ROLE_KEYS = ("title", "deps_reached", "needs_section", "default", "preset.<name>", "quota_below", "quota_switch_to")
+ROLE_KEYS = (
+    "title", "deps_reached", "needs_section", "lane", "default", "preset.<name>", "quota_below", "quota_switch_to",
+)
 #: Words a role key may not be: the places of the board and the options of ``bin/taskodel``.
 RESERVED_ROLE_KEYS = ("backlog", "done", "root", "project", "interval", "once", "help")
 PROJECT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -27,6 +29,8 @@ ROLE_SECTION = "role."
 PRESET_PREFIX = "preset."
 BACKLOG = "backlog"
 DONE = "done"
+#: The lane of a role without ``lane``: the roles of one lane run one at a time, lanes side by side.
+DEFAULT_LANE = "main"
 
 
 class SettingsError(ValueError):
@@ -49,6 +53,8 @@ class Role:
     deps_reached: str | None
     #: A section the task must have for the role to take it.
     needs_section: str | None
+    #: The roles of one lane run one at a time; a role in a lane of its own runs beside the others.
+    lane: str = DEFAULT_LANE
 
     @property
     def section(self) -> str:
@@ -106,6 +112,11 @@ class Board:
     def queue_roles(self) -> tuple[Role, ...]:
         """The roles a daemon plays, the one nearest the end of the board first."""
         return tuple(role for role in reversed(self.roles) if role.runs)
+
+    @property
+    def lanes(self) -> tuple[str, ...]:
+        """The lanes of the roles a daemon plays, in the order of ``queue_roles``: one run at a time in each."""
+        return tuple(dict.fromkeys(role.lane for role in self.queue_roles))
 
     @property
     def stages(self) -> tuple[str, ...]:
@@ -185,11 +196,17 @@ def _role(key: str, number: int, given: Mapping[str, str]) -> Role:
     default = given.get("default", "").strip() or None
     if bool(presets) != (default is not None) or (default is not None and default not in presets):
         raise _fail(section, "default", "нужен тогда и только тогда, когда есть preset.*, и называет один из них")
+    lane = given.get("lane", "").strip() or DEFAULT_LANE
+    if "lane" in given and not presets:
+        raise _fail(section, "lane", "только у роли, которую играет демон (есть preset.*)")
+    if not ROLE_KEY.fullmatch(lane):
+        raise _fail(section, "lane", "латинская строчная буква, затем буквы, цифры и _")
     return Role(
         key=key, title=_need(section, given, "title"), number=number, presets=presets, default=default,
         quota=_quota(section, given, presets),
         deps_reached=given.get("deps_reached", "").strip() or None,
         needs_section=given.get("needs_section", "").strip() or None,
+        lane=lane,
     )
 
 

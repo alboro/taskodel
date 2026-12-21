@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 alboro <alboro@users.noreply.github.com>
 
-"""The daemon: one run at a time on a project's board, a fresh agent per task.
+"""The daemon: one run at a time in a lane of a project's board, a fresh agent per task.
 
-One run at a time on a board, so that agents do not get in each other's way (running the
-tests, say); the boards of different projects run side by side.
+One run at a time in a lane, so that the agents who change the code do not get in each
+other's way (running the tests, say); a role in a lane of its own (the planner, who writes
+into its task) runs beside them, and the boards of different projects run side by side.
 """
 
 from __future__ import annotations
@@ -15,7 +16,8 @@ from datetime import datetime
 import pytest
 
 from tests.support import (
-    CODEX_LIMIT_LOG, CODEX_LIMIT_MESSAGE, DEMO_INI, ONE_ROLE_INI, EndedProcess, codex_rate_limits, event, rate_limit,
+    CODEX_LIMIT_LOG, CODEX_LIMIT_MESSAGE, DEMO_INI, ONE_ROLE_INI, EndedProcess, GoingProcess, codex_rate_limits, event,
+    rate_limit,
 )
 
 
@@ -25,14 +27,28 @@ def _ready(runners, access=None):
     return lambda provider, accounts, identify=False: runners.Readiness("Готов", given)
 
 
-def _ended_run(daemon, state, job, lock, strategy, log="run.jsonl"):
-    """What ``launch`` returns for a run that has already ended."""
+def _ended_run(daemon, state, job, lock, strategy, log="run.jsonl", process=None):
+    """What ``launch`` returns for a run that has already ended (or for *process*)."""
     record = state.RunRecord(
         role=job.role.key, place=job.task.place, task=job.task.key, label=job.task.label,
         fingerprint=strategy.fingerprint(job.task.key), provider=job.assignment.provider,
         model=job.assignment.model, effort=job.assignment.effort, pid=1, log=log, started=state.now(),
+        lane=job.role.lane,
     )
-    return daemon.Run(job.role, job.task, EndedProcess(), lock, record)
+    return daemon.Run(job.role, job.task, process or EndedProcess(), lock, record)
+
+
+def _record(state, **fields):
+    """A run as the state file keeps it: the realizator's, on task 300."""
+    given = dict(role="realizator", place="3-code", task="docs/tasks/3-code/300-a.md", label="300", fingerprint="-",
+                 provider="claude", model="sonnet", effort="high", pid=1, log="run.jsonl", started=state.now())
+    given.update(fields)
+    return state.RunRecord(**given)
+
+
+def _stop(seconds):
+    """``time.sleep`` that stops the daemon (Ctrl-C) after its first pass over the board."""
+    raise KeyboardInterrupt
 
 
 def test_one_run_on_the_whole_board(daemon, tmp_path):
@@ -179,6 +195,20 @@ def test_a_state_file_of_another_shape_is_an_empty_state(project, state):
     assert state.load_state(project.logs) == state.State()
 
 
+# A state file of the version with one run on a board: that run is the common lane's.
+def test_the_one_run_of_an_earlier_state_file_is_the_common_lane_s(project, state):
+    project.logs.mkdir()
+    (project.logs / "state.json").write_text(json.dumps({"run": {
+        "role": "reviewer", "place": "4-review", "task": "docs/tasks/4-review/287-b.md", "label": "287",
+        "fingerprint": "-", "provider": "claude", "model": "opus", "effort": "high", "pid": 42, "log": "old.jsonl",
+        "started": "2026-12-08T10:00:00",
+    }}), encoding="utf-8")
+
+    [run] = state.load_state(project.logs).runs
+
+    assert (run.label, run.lane) == ("287", "main")
+
+
 def test_a_second_daemon_does_not_start(project, daemon, settings):
     board = project.board()
     first = daemon.try_lock(project.logs, daemon.DAEMON_LOCK)
@@ -197,19 +227,19 @@ def test_a_pass_over_an_empty_board_starts_nothing_and_leaves_the_state(project,
     assert daemon.serve(board, project.strategy(board), settings.assignments(board), interval=0, once=True) == 0
 
     saved = state.load_state(project.logs)
-    assert (saved.run, saved.daemon_pid) == (None, None)
+    assert (saved.runs, saved.daemon_pid) == ([], None)
     assert not daemon.is_held(project.logs, daemon.DAEMON_LOCK)
 
 
-def test_without_the_pinned_account_the_daemon_takes_no_task(project, daemon, state, settings, monkeypatch):
+def test_without_the_pinned_account_the_daemon_takes_no_task(project, daemon, locks, state, settings, monkeypatch):
     project.task("4-review", "287-b.md", "**Зависит от:** —")
     monkeypatch.setattr(daemon, "launch", lambda *args: pytest.fail("launched without the account"))
     board = project.board()
 
     assert daemon.serve(board, project.strategy(board), settings.assignments(board), interval=0, once=True) == 0
 
-    assert state.load_state(project.logs).run is None
-    assert not daemon.is_held(project.logs, daemon.BOARD_LOCK)
+    assert state.load_state(project.logs).runs == []
+    assert locks.held_lanes(board) == []
 
 
 def _launches(daemon, state, *, stop_after: int | None = None, log=None):
@@ -319,7 +349,7 @@ def test_a_limit_with_no_reset_named_rests_the_runner_for_a_while(project, daemo
         daemon.UNKNOWN_RESET_SECONDS
 
 
-def test_unavailable_claude_sends_its_roles_to_their_codex_presets(project, daemon, state, settings, runners,
+def test_unavailable_claude_sends_its_roles_to_their_codex_presets(project, daemon, locks, state, settings, runners,
                                                                    monkeypatch):
     review = project.task("4-review", "299-review.md")
     implementation = project.task("3-code", "300-code.md", plan=True)
@@ -342,7 +372,7 @@ def test_unavailable_claude_sends_its_roles_to_their_codex_presets(project, daem
         assert job.note.startswith("Нет токена Claude — играет codex")
         prompt = daemon.role_prompt(job.role, job.task, given_board.rules, given_strategy.locator(job.task))
         assert "Ты — ревьюер" in prompt and "4-review/299-review.md" in prompt
-        assert daemon.is_held(given_board.logs, daemon.BOARD_LOCK)
+        assert daemon.is_held(given_board.logs, locks.BOARD_LOCK)
         return _ended_run(daemon, state, job, lock, given_strategy)
 
     monkeypatch.setattr(runners, "check", check)
@@ -522,7 +552,7 @@ def test_with_its_codex_unavailable_the_realizator_plays_on_claude_without_a_pro
 
 
 # The boards of different projects run side by side: each its own locks, state and logs.
-def test_two_projects_run_side_by_side(project, daemon, state, settings, runners, tmp_path, monkeypatch):
+def test_two_projects_run_side_by_side(project, daemon, locks, state, settings, runners, tmp_path, monkeypatch):
     other = type(project)(tmp_path / "other", project.settings, project.strategy_module)
     other.dir.mkdir()
     other.write_ini(DEMO_INI.replace("project = demo", "project = other"))
@@ -537,7 +567,7 @@ def test_two_projects_run_side_by_side(project, daemon, state, settings, runners
         return _ended_run(daemon, state, job, lock, strategy)
 
     monkeypatch.setattr(daemon, "launch", completed)
-    busy = [daemon.try_lock(project.logs, daemon.DAEMON_LOCK), daemon.try_lock(project.logs, daemon.BOARD_LOCK)]
+    busy = [daemon.try_lock(project.logs, daemon.DAEMON_LOCK), daemon.try_lock(project.logs, locks.BOARD_LOCK)]
     try:
         board = other.board()
         assert daemon.serve(board, other.strategy(board), settings.assignments(board), interval=0, once=True) == 0
@@ -547,3 +577,84 @@ def test_two_projects_run_side_by_side(project, daemon, state, settings, runners
 
     assert taken == [("other", "12-theirs.md")]
     assert state.load_state(project.logs).last is None
+
+
+# The planner writes into its own task: it runs beside the reviewer and the realizator, who
+# change the code and wait for each other.
+def test_the_planner_runs_beside_the_roles_that_change_the_code(project, daemon, locks, state, status, settings,
+                                                                runners, monkeypatch, capsys):
+    project.task("4-review", "299-review.md")
+    project.task("3-code", "300-code.md", plan=True)
+    project.task("2-plan", "301-plan.md")
+    monkeypatch.setattr(runners, "check", _ready(runners))
+    started = []
+
+    def launch(job, lock, board, strategy):
+        started.append(_ended_run(daemon, state, job, lock, strategy, process=GoingProcess()))
+        return started[-1]
+
+    monkeypatch.setattr(daemon, "launch", launch)
+    monkeypatch.setattr(daemon.time, "sleep", _stop)
+    board = project.board()
+    strategy = project.strategy(board)
+    assignments = settings.assignments(board)
+    try:
+        assert daemon.serve(board, strategy, assignments, interval=0, once=False) == 0
+
+        assert [(run.task.name, run.record.lane) for run in started] == [("299-review.md", "main"),
+                                                                         ("301-plan.md", "plan")]
+        assert "демон остановлен; задачи 299, 301 доработают" in capsys.readouterr().out
+        assert [record.label for record in state.load_state(project.logs).runs] == ["299", "301"]
+        assert locks.held_lanes(board) == ["main", "plan"]
+        lines = status.status_lines(board, strategy, assignments, project.dir / "agent.plist")
+        assert [line.split(", идёт")[0] for line in lines if line.startswith("Прогон: ")] == [
+            "Прогон: 4-review, задача 299 (claude opus/high)", "Прогон: 2-plan, задача 301 (claude opus/xhigh)",
+        ]
+        assert "Полосы: main — ревьюер, реализатор; plan — планировщик" in lines
+        assert "Дальше по очереди: 3-code/300-code.md" in lines
+
+        # A daemon started again finds both lanes busy and starts nothing.
+        monkeypatch.setattr(daemon, "launch", lambda *args: pytest.fail("started a second run in a lane"))
+        assert daemon.serve(board, strategy, assignments, interval=0, once=True) == 0
+        assert len(state.load_state(project.logs).runs) == 2
+    finally:
+        for run in started:
+            daemon.os.close(run.lock)
+
+
+# A run moves its task on before it ends: the realizator has sent task 300 back to the
+# planner and is still writing its question. The planner leaves the task until that run ends.
+def test_a_task_a_run_is_still_busy_with_is_taken_by_no_other_lane(project, daemon, locks, state, settings, runners,
+                                                                   monkeypatch):
+    project.task("2-plan", "300-a.md")
+    project.task("2-plan", "301-b.md")
+    state.save_state(project.logs, state.State(runs=[_record(state)]))
+    monkeypatch.setattr(runners, "check", _ready(runners))
+    launch, taken = _launches(daemon, state)
+    monkeypatch.setattr(daemon, "launch", launch)
+    board = project.board()
+    held = daemon.try_lock(project.logs, locks.lane_lock("main"))
+    try:
+        assert daemon.serve(board, project.strategy(board), settings.assignments(board), interval=0, once=True) == 0
+    finally:
+        daemon.os.close(held)
+
+    assert _played(taken) == [("301-b.md", "claude opus/xhigh")]
+    assert [record.label for record in state.load_state(project.logs).runs] == ["300"]
+
+
+def test_a_run_an_earlier_daemon_started_ends_in_its_own_lane(project, daemon, locks, state, settings, monkeypatch):
+    going = _record(state, label="300")
+    ended = _record(state, role="planner", place="2-plan", task="docs/tasks/2-plan/301-b.md", label="301", lane="plan")
+    state.save_state(project.logs, state.State(runs=[going, ended]))
+    monkeypatch.setattr(daemon, "launch", lambda *args: pytest.fail("nothing to take"))
+    board = project.board()
+    held = daemon.try_lock(project.logs, locks.lane_lock("main"))
+    try:
+        assert daemon.serve(board, project.strategy(board), settings.assignments(board), interval=0, once=True) == 0
+    finally:
+        daemon.os.close(held)
+
+    saved = state.load_state(project.logs)
+    assert saved.runs == [going]
+    assert (saved.last.label, saved.last.lane) == ("301", "plan") and saved.last.finished is not None

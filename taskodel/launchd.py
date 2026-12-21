@@ -15,7 +15,8 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from . import SCRIPT
-from .daemon import BOARD_LOCK, DAEMON_LOCK, is_held, say
+from .daemon import say
+from .locks import DAEMON_LOCK, held_lanes, is_held
 from .settings import Board
 from .state import load_state
 
@@ -86,6 +87,7 @@ def stop(board: Board, agent: Path) -> int:
             os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
-    busy = "; начатый прогон доработает" if is_held(board.logs, BOARD_LOCK) else ""
+    held = len(held_lanes(board, load_state(board.logs).runs))
+    busy = "; начатый прогон доработает" if held == 1 else "; начатые прогоны доработают" if held else ""
     say(f"демон остановлен и выключен до start{busy}")
     return 0

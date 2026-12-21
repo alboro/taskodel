@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import runners
 from .activity import LimitHit
+from .settings import DEFAULT_LANE
 from .strategy import Strategy
 
 STATE = "state.json"
@@ -45,6 +46,8 @@ class RunRecord:
     exit_code: int | None = None
     #: Whether the task changed in the run; ``None`` — nobody compared it.
     moved: bool | None = None
+    #: The lane of the role: the run holds that lane's lock.
+    lane: str = DEFAULT_LANE
 
 
 @dataclass
@@ -53,7 +56,8 @@ class State:
 
     daemon_pid: int | None = None
     daemon_started: str | None = None
-    run: RunRecord | None = None
+    #: The runs going now: one at most in each lane.
+    runs: list[RunRecord] = field(default_factory=list)
     last: RunRecord | None = None
     #: Tasks that did not change in their run: key → fingerprint.
     stuck: dict[str, str] = field(default_factory=dict)
@@ -66,6 +70,13 @@ class State:
 
 def _record(value: dict | None) -> RunRecord | None:
     return RunRecord(**value) if value else None
+
+
+def _runs(data: dict) -> list[RunRecord]:
+    if "runs" in data:
+        return [RunRecord(**value) for value in data["runs"] or ()]
+    earlier = _record(data.get("run"))  # a state of an earlier version: one run, in the lane of every role
+    return [earlier] if earlier else []
 
 
 def _limits(data: dict) -> dict[str, LimitHit]:
@@ -85,7 +96,7 @@ def load_state(logs: Path) -> State:
         return State(
             daemon_pid=data.get("daemon_pid"),
             daemon_started=data.get("daemon_started"),
-            run=_record(data.get("run")),
+            runs=_runs(data),
             last=_record(data.get("last")),
             stuck=dict(data.get("stuck") or {}),
             limits=_limits(data),

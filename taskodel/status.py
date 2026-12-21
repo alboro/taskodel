@@ -13,7 +13,8 @@ from datetime import datetime
 from pathlib import Path
 
 from . import activity, queue, runners
-from .daemon import BOARD_LOCK, DAEMON_LOCK, active_limits, is_held, reset_time
+from .daemon import active_limits, in_flight, reset_time
+from .locks import DAEMON_LOCK, held_lanes, is_held
 from .settings import Board, Role
 from .state import RunRecord, load_state
 from .strategy import Strategy, Task
@@ -91,6 +92,13 @@ def _role_label(role: Role, assignment: runners.Assignment) -> str:
     return f"{role.title} — {assignment.label}{extra}"
 
 
+def _lanes_line(board: Board) -> str:
+    """Which roles wait for each other: one run at a time in a lane, the lanes side by side."""
+    return "Полосы: " + "; ".join(
+        f"{lane} — {', '.join(role.title for role in board.queue_roles if role.lane == lane)}" for lane in board.lanes
+    )
+
+
 def _shown_wait(task: Task) -> str:
     wait = task.owner_wait or "—"
     return wait if len(wait) <= OWNER_WAIT_SHOWN else wait[: OWNER_WAIT_SHOWN - 1].rstrip() + "…"
@@ -116,12 +124,12 @@ def _waiting_reason(
 
 def _what_comes_next(
     board: Board, strategy: Strategy, assignments: Mapping[str, runners.Assignment],
-    stuck: Mapping[str, str], running: RunRecord | None, limits: Mapping[str, activity.LimitHit],
+    stuck: Mapping[str, str], running: list[RunRecord], limits: Mapping[str, activity.LimitHit],
     ready: Mapping[str, runners.Readiness],
 ) -> str:
     waiting = []
     for role, task in queue.queue(board, strategy, stuck):
-        if running is not None and task.key == running.task:
+        if in_flight(task, running):
             continue
         reason = _waiting_reason(assignments[role.key], limits, ready)
         waiting.append(f"{task.place}/{task.name}" + (f" ({reason})" if reason else ""))
@@ -173,6 +181,8 @@ def status_lines(
     ready = {provider: runners.check(provider, board.accounts, identify=True) for provider in providers}
     lines.extend(readiness.message for readiness in ready.values())
     lines.append("Роли: " + ", ".join(_role_label(role, assignments[role.key]) for role in board.queue_roles))
+    if len(board.lanes) > 1:
+        lines.append(_lanes_line(board))
     moment = time.time()
     limits = active_limits(state.limits, moment)
     codex_seen = activity.codex_use(board.accounts.codex_home) if "codex" in providers else None
@@ -180,25 +190,29 @@ def status_lines(
         limits["codex"] = learned
     lines.append(_limits_line([provider for provider in runners.PROVIDERS if provider in providers], limits))
 
-    busy = is_held(logs, BOARD_LOCK)
+    held = held_lanes(board, state.runs)
     use: activity.SubscriptionUse | None = None
-    running = state.run if busy else None
-    if busy and running is None:
-        lines.append("Прогон: доска занята, но демон не записал чем")
-    elif running is None:
+    running = [record for record in state.runs if record.lane in held]
+    if not held:
         lines.append("Прогон: нет")
-    else:
-        lines.append(f"Прогон: {_run_name(running)}, идёт {_since(running.started)}, журнал {running.log}")
-        if (logs / running.log).exists():
-            now = activity.activity(logs / running.log, running.provider)
-            use = now.subscription
+    for lane in held:
+        record = next((record for record in running if record.lane == lane), None)
+        if record is None:
+            busy = "доска занята" if len(board.lanes) == 1 else f"полоса {lane} занята"
+            lines.append(f"Прогон: {busy}, но демон не записал чем")
+            continue
+        lines.append(f"Прогон: {_run_name(record)}, идёт {_since(record.started)}, журнал {record.log}")
+        if (logs / record.log).exists():
+            now = activity.activity(logs / record.log, record.provider)
+            use = use or now.subscription
             lines.append(f"  вызовов инструментов: {now.tool_calls}; последний — {now.last_tool or 'нет'}")
             if now.last_text:
                 lines.append(f"  последние слова: «{now.last_text}»")
 
     last = state.last
-    if not busy and state.run is not None:  # it ended while no daemon watched it
-        last = replace(state.run, finished="пока демон был выключен")
+    unseen = [record for record in state.runs if record.lane not in held]
+    if unseen:  # it ended while no daemon watched it
+        last = replace(max(unseen, key=lambda record: record.started), finished="пока демон был выключен")
     if last is not None:
         if last.moved is None:  # nobody compared the task: does it still look as the run found it?
             last = replace(last, moved=strategy.fingerprint(last.task) != last.fingerprint)

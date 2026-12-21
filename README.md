@@ -1,10 +1,12 @@
 # Taskodel
 
 A task board and a daemon for it. A task is a file in a folder; the folder says whose
-turn it is. Once a minute the daemon looks at the board and, if nobody is working,
-starts a fresh agent (Claude Code or Codex) on the next task, in the role that task is
-waiting for: planner, implementer, reviewer or any other. The roles, their order, who
-plays them and where the tasks come from are the project's settings, not code.
+turn it is. Once a minute the daemon looks at the board and starts a fresh agent (Claude
+Code or Codex) on the next task, in the role that task is waiting for: planner,
+implementer, reviewer or any other. One agent at a time in a lane: the roles of one lane
+wait for each other, while a role in a lane of its own (a planner who writes only into
+its task, say) works beside them. The roles, their order, their lanes, who plays them
+and where the tasks come from are the project's settings, not code.
 
 The code was written by agents under the owner's direction: honest vibe code. It tries
 to stay plain and readable from the outside: Python's standard library, no
@@ -82,7 +84,7 @@ current folder; without a command, it is `run`.
 | `check` | whether the settings are complete: the rules files are there, and each role the daemon runs has its section in the rules |
 | `init` | `check`, and then asks the strategy to make its structure (for folders: the folders, each with a `.gitkeep`); never overwrites what is there |
 | `start` | `check`, then switch the daemon on in launchd: it comes back after a crash and at login |
-| `stop` | switch it off until the next `start`; a run already started finishes |
+| `stop` | switch it off until the next `start`; the runs already started finish |
 | `run` | the daemon in this terminal, until Ctrl-C; `--once`: one task, wait for its run; `--interval N`: seconds between looks at the board (60) |
 | `pin` | store the Claude token in the keychain |
 | `codex-login` | sign in to ChatGPT in the board's Codex profile |
@@ -132,10 +134,19 @@ lowercase Latin letter followed by letters, digits and `_`; the board's words
 | `title` | the role's name: what the daemon calls the role to the agent; with the role's number it makes the heading of the role's section in the rules, such as «2. Планировщик» | yes |
 | `deps_reached` | where the tasks named in «Зависит от» (depends on) must already be for the role to take a task: a role key (that role or a later one) or `done`; no key, no dependency check | no |
 | `needs_section` | the section without which the role does not take a task: its heading without `## ` (`Технический план` stands for the section `## Технический план`) | no |
+| `lane` | the role's lane: the roles of one lane run one at a time, the lanes side by side (see «Lanes» below). A lowercase Latin letter followed by letters, digits and `_`; only for a role the daemon plays | no, the common lane `main` |
 | `default` | the default preset; present exactly when there are presets | if there are `preset.*` keys |
 | `preset.<name>` | a preset: `<runner> <model> <effort>`, where the runner is `claude` or `codex`. A role without presets is played by a person: the daemon never runs it. A preset on the other runner stands by (see «Limits and the standby preset» below) | no |
 | `quota_below` | a percentage: when less than this is left of Claude's five-hour window, the role plays on Codex | no, only together with `quota_switch_to` |
 | `quota_switch_to` | the Codex preset of the same role to switch to; it is also the role's standby preset | no, only together with `quota_below` |
+
+**Lanes.** Every role the daemon plays is in a lane: the common lane `main`, unless its
+`lane` names another. A lane has one run at a time; different lanes run at the same time.
+Put a role in a lane of its own only when its runs cannot get in the way of the others':
+a planner who writes into its own task and adds tests that are not run yet can plan the
+next task while the implementer or the reviewer works on the code, but two roles that
+change the code and run the tests belong to one lane. What the roles of different lanes
+may touch is written in the project's rules (`examples/rules.md` shows how).
 
 **The standby preset.** A role that has presets on both runners plays on the other runner
 while its own one cannot: its subscription is spent, or it is not ready. The standby is
@@ -228,15 +239,20 @@ while `taskodel.ini` stays the same.
 
 ## How the daemon works
 
-- **The queue.** Every `--interval` seconds, if no run is going, the daemon takes the
-  first task of the role nearest to the end of the board and starts a new agent on it.
+- **The queue.** Every `--interval` seconds, for each lane with no run going, the daemon
+  takes the first task of the lane's role nearest to the end of the board and starts a
+  new agent on it.
   The agent gets a short assignment: you are <role>, column <place>, read the rules
   files, the common part and your role's section, your task is <locator>, take no
   other. Everything else it learns from the rules.
-- **One run per project.** A run holds a lock (`flock`) in the logs folder until it
-  ends, even if the daemon is stopped or restarted. Different projects run side by side
-  and independently: no shared queue, no shared state. They most likely share one
-  Claude subscription, so two runs at once spend its window twice as fast.
+- **One run per lane.** A run holds its lane's lock (`flock`) in the logs folder until it
+  ends, even if the daemon is stopped or restarted: `board.lock` for the common lane,
+  `board-<lane>.lock` for another one. A task that a run is busy with is not taken in
+  another lane, even after the run has moved it on (or back) and is still finishing: the
+  daemon passes over a task with the key or the label of a run that is going. Different
+  projects run side by side and independently: no shared queue, no shared state. Runs at
+  once most likely share one Claude subscription, so two of them spend its window twice
+  as fast.
 - **No running in circles.** If a task's fingerprint (`fingerprint`) is the same after
   its run, the task is skipped until somebody changes it. This survives a restart
   (`state.json`).

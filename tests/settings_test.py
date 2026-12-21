@@ -31,6 +31,25 @@ def test_roles_come_from_the_settings_in_their_order(project):
     assert board.role("reviewer").deps_reached is None
 
 
+# The planner writes into its own task, so it runs beside the roles that change the code.
+def test_roles_wait_for_each_other_in_a_lane_and_a_role_without_one_is_in_the_common_lane(project):
+    board = project.board()
+
+    assert [(role.key, role.lane) for role in board.queue_roles] == [
+        ("reviewer", "main"), ("realizator", "main"), ("planner", "plan"),
+    ]
+    assert board.lanes == ("main", "plan")
+
+
+@pytest.mark.parametrize(("old", "new", "section"), [
+    ("lane = plan", "lane = Plan", "planner"),
+    ("lane = plan", "lane = 2 plan", "planner"),
+    ("title = спецификатор\n", "title = спецификатор\nlane = spec\n", "specifier"),
+])
+def test_a_lane_is_a_plain_name_of_a_role_the_daemon_plays(project, settings, old, new, section):
+    _broken(project, settings, old, new, rf"\[role\.{section}\] lane")
+
+
 def test_a_later_role_is_taken_first_and_a_role_without_presets_is_a_persons(project):
     board = project.board()
 

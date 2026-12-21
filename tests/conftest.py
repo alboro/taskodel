@@ -58,6 +58,11 @@ def daemon():
 
 
 @pytest.fixture
+def locks():
+    return _module("locks")
+
+
+@pytest.fixture
 def status():
     return _module("status")
 

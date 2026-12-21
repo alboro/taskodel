@@ -31,6 +31,7 @@ title = спецификатор
 [role.planner]
 title = планировщик
 deps_reached = realizator
+lane = plan
 default = opus
 preset.opus = claude opus xhigh
 preset.codex = codex gpt-6.2-astra xhigh
@@ -188,6 +189,16 @@ def codex_rate_limits(timestamp: str, primary: dict | None, secondary: dict | No
         "type": "token_count", "info": None,
         "rate_limits": {"limit_id": "codex", "primary": primary, "secondary": secondary, "plan_type": "plus"},
     })
+
+
+class GoingProcess:
+    """A run that goes on."""
+
+    pid = 2
+    returncode = None
+
+    def poll(self):
+        return None
 
 
 class EndedProcess:
