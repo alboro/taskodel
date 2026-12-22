@@ -247,7 +247,8 @@ def gate_ended(state: State, run: Run, stuck: dict[str, str], board: Board, stra
 
 def session_ended(state: State, run: Run, stuck: dict[str, str], board: Board, strategy: Strategy,
                   limited: LimitHit | None, watched: bool) -> Run | None:
-    """A session the gate went on with has ended: after a fix the gate runs again; else the run ends."""
+    """A session the gate went on with has ended: after a fix the gate runs again, while the task still lies
+    beyond the run's role (the agent may have sent it back itself, to wait for the owner, say); else the run ends."""
     record = run.record
     if limited is not None:  # it ended on a limit: its stage is left to a fresh run
         why = f"сессия прервалась: {limit_message(record.provider, limited)}"
@@ -255,7 +256,7 @@ def session_ended(state: State, run: Run, stuck: dict[str, str], board: Board, s
             sent_back(state, board, strategy, record, why)
         else:
             put(board, strategy, record, run.role.key, why)
-    elif record.stage == FIX:
+    elif record.stage == FIX and went_on(board, strategy, record):
         return start_gate(state, run, board)
     elif record.stage == GREEN:
         state.returns.pop(record.label, None)

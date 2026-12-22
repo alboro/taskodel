@@ -358,7 +358,8 @@ the gate has spoken.
    what finishing is, a commit or a push, its rules say.
 4. Red: the same session gets the end of the output and the path of the whole of it, fixes
    what failed, and the gate runs again. A test of another task it leaves alone and says
-   so. Two fixes at most.
+   so. Two fixes at most. A session that has sent the task back itself (the fault is not
+   the task's, and it waits for the owner, say) ends the run: no gate again.
 5. Still red: the same session writes down what fails and what it tried, and sends the
    task back to the role before its own in the order of the board (the reviewer's goes to
    the implementer, the implementer's to the planner). If the task still lies beyond the

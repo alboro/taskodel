@@ -322,3 +322,24 @@ def test_the_daemon_leaves_a_task_where_the_agent_has_sent_it(gated, daemon, gat
     assert (project.tasks / "2-plan" / "300-a.md").exists()
     assert not (project.tasks / "3-code" / "300-a.md").exists()
     assert state.load_state(project.logs).returns == {"300": 1}
+
+
+# The fix found that the fault is not the task's (its own `main` is red, say): the agent has
+# put the task back into its own place to wait for the owner, and the gate does not run again.
+def test_no_gate_again_after_a_fix_that_sent_the_task_back(gated, daemon, state, settings, monkeypatch):
+    project, resumed, agent = gated
+    project.write_ini(GATED_INI.format(gate="exit 1"))
+    project.task("4-review", "300-a.md")
+    monkeypatch.setattr(daemon, "launch", _reviewer_moves(project, daemon, state, "300-a.md", "5-done"))
+
+    def wait_for_the_owner(prompt):
+        (project.tasks / "5-done" / "300-a.md").rename(project.tasks / "4-review" / "300-a.md")
+
+    agent.act = wait_for_the_owner
+    _serve(project, daemon, settings)
+
+    assert [log for _, log in resumed] == ["run.fix1.jsonl"]
+    assert [path.name for path in project.logs.glob("run.gate*.log")] == ["run.gate1.log"]
+    saved = state.load_state(project.logs)
+    assert (saved.last.stage, saved.runs, saved.returns) == ("fix", [], {})
+    assert (project.tasks / "4-review" / "300-a.md").exists()
