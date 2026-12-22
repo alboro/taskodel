@@ -29,6 +29,11 @@ CLAUDE_LOGIN_OVERRIDES = (
     "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
     "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
 )
+#: Claude Code in ``-p`` waits for the background work an agent left (subagents, long commands) only
+#: so long after the agent's last turn, ten minutes by default, then stops it and ends the run with
+#: the task half done. An hour is enough for a stage of a task or a test suite and still ends a hang.
+CLAUDE_BACKGROUND_WAIT = "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"
+CLAUDE_BACKGROUND_WAIT_MS = 60 * 60 * 1000
 CODEX_LOGIN_OVERRIDES = ("OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN")
 DESKTOP_CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
 PROBE_TIMEOUT = 5
@@ -185,6 +190,7 @@ def pin_claude(ref: SecretRef | None, read_token=getpass.getpass) -> int:
 def claude_environment(base: Mapping[str, str], token: str) -> dict[str, str]:
     environment = {name: value for name, value in base.items() if name not in CLAUDE_LOGIN_OVERRIDES}
     environment["CLAUDE_CODE_OAUTH_TOKEN"] = token
+    environment.setdefault(CLAUDE_BACKGROUND_WAIT, str(CLAUDE_BACKGROUND_WAIT_MS))
     return environment
 
 

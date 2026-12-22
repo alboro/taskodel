@@ -16,6 +16,7 @@ from datetime import datetime
 import pytest
 
 from tests.support import (
+    BACKGROUND_STOPPED,
     CODEX_LIMIT_LOG, CODEX_LIMIT_MESSAGE, DEMO_INI, ONE_ROLE_INI, EndedProcess, GoingProcess, codex_rate_limits, event,
     rate_limit,
 )
@@ -376,6 +377,28 @@ def test_a_run_that_lost_its_connection_keeps_its_task_and_rests_the_runner_a_fe
     assert f"Лимиты: Claude — нет связи до {daemon.reset_time(rest)}, Codex — не исчерпан" in lines
     assert f"Дальше по очереди: 2-plan/317-a.md (ждёт связи до {daemon.reset_time(rest)})" in lines
     assert task.exists()
+
+
+def test_a_run_whose_background_work_was_stopped_says_so(
+    project, daemon, state, status, settings, runners, monkeypatch, capsys,
+):
+    project.task("3-code", "375-queue.md", plan=True)
+    monkeypatch.setattr(runners, "secret", lambda ref: "sk-ant-oat01-test")
+    ended = event(type="result", subtype="success", is_error=False, terminal_reason="completed", result="Жду форк.")
+    launch, taken = _launches(daemon, state, log=lambda job: f"{BACKGROUND_STOPPED}\n{ended}\n")
+    monkeypatch.setattr(daemon, "launch", launch)
+    board = project.board()
+    strategy = project.strategy(board)
+    assignments = settings.assignments(board, {"realizator": "sonnet"})
+    monkeypatch.setattr(daemon.activity, "probe_claude_quota", lambda model, access: daemon.activity.ClaudeQuota(0.1))
+
+    assert daemon.serve(board, strategy, assignments, interval=0, once=True) == 0
+
+    assert "задача 375 — прогон оборван: фоновая работа агента не закончилась в срок" in capsys.readouterr().out
+    assert list(state.load_state(project.logs).stuck) == ["docs/tasks/3-code/375-queue.md"]
+    lines = status.status_lines(board, strategy, assignments, project.dir / "agent.plist")
+    last = next(line for line in lines if line.startswith("Прошлый прогон: "))
+    assert "оборван: фоновая работа не закончилась в срок" in last
 
 
 def test_unavailable_claude_sends_its_roles_to_their_codex_presets(project, daemon, locks, state, settings, runners,

@@ -68,7 +68,8 @@ def test_a_run_goes_under_the_pinned_account_and_no_login_above_it(runners):
 
     environment = runners.claude_environment(base, "personal-token")
 
-    assert environment == {"PATH": "/usr/bin", "CLAUDE_CODE_OAUTH_TOKEN": "personal-token"}
+    assert environment == {"PATH": "/usr/bin", "CLAUDE_CODE_OAUTH_TOKEN": "personal-token",
+                           "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "3600000"}
 
 
 def test_a_wrong_paste_is_not_stored_as_the_account(runners, monkeypatch):
@@ -195,3 +196,11 @@ def test_a_board_without_codex_has_no_codex_login(runners, monkeypatch):
     monkeypatch.setattr(runners.subprocess, "run", lambda *a, **k: pytest.fail("ran codex"))
 
     assert runners.codex_login(None) == 1
+
+
+def test_a_claude_run_waits_an_hour_for_its_background_work(runners):
+    environment = runners.claude_environment({"PATH": "/bin"}, "sk-ant-oat01-test")
+    assert environment["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] == "3600000"
+
+    own = runners.claude_environment({"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "0"}, "sk-ant-oat01-test")
+    assert own["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] == "0"

@@ -191,6 +191,13 @@ def codex_rate_limits(timestamp: str, primary: dict | None, secondary: dict | No
     })
 
 
+#: What Claude Code writes to stderr when it stops the background work of a run (22 Dec 2026, a real run).
+BACKGROUND_STOPPED = (
+    'Background tasks still running 10m after the last turn (subagent "Этап 7a: сервер"); stopping them. '
+    "Set CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 to wait indefinitely."
+)
+
+
 class GoingProcess:
     """A run that goes on."""
 

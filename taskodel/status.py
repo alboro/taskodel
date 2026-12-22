@@ -225,7 +225,8 @@ def status_lines(
         price = f", по ценам API ≈ ${ended.cost_usd:.2f}" if ended and ended.cost_usd is not None else ""
         use = use or (ended.subscription if ended else None)
         code = f", код {last.exit_code}" if last.exit_code is not None else ""
-        lines.append(f"Прошлый прогон: {_run_name(last)}, закончен {last.finished}{code}, {moved[last.moved]}{price}")
+        cut = ", оборван: фоновая работа не закончилась в срок" if ended and ended.background_stopped else ""
+        lines.append(f"Прошлый прогон: {_run_name(last)}, закончен {last.finished}{code}{cut}, {moved[last.moved]}{price}")
         if ended and ended.result:
             lines.append(f"  итог: «{ended.result}»")
 

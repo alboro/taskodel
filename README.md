@@ -276,6 +276,12 @@ while `taskodel.ini` stays the same.
   own failure and marks the task as usual. The runner rests for five minutes, the same way
   as after a limit: the task stays in the queue and the role plays on its standby preset
   meanwhile; `status` shows «нет связи до …».
+- **Background work.** An agent may leave subagents or long commands running and end its
+  turn: Claude Code wakes it when they finish, but in `-p` it waits only ten minutes, then
+  stops them and ends the run with the task half done. A run waits an hour instead
+  (`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`; a value in the daemon's own environment wins,
+  `0` waits without end). A run that was cut short all the same is told as «оборван» in
+  the daemon's log and in `status`, whatever its exit code.
 - **The quota switch.** For a role with `quota_below` and `quota_switch_to`, while both
   runners can play, a short request to Claude comes first: if less than the threshold is
   left of the five-hour window, the role's Codex preset plays. If Claude does not tell

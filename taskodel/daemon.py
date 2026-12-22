@@ -71,10 +71,16 @@ def log_name(started: datetime, task: Task) -> str:
 # ---------------------------------------------------------------- the subscription limits
 
 
+def run_activity(logs: Path, record: RunRecord) -> activity.Activity | None:
+    """What the run's log says of it; ``None`` — there is no log."""
+    log = logs / record.log
+    return activity.activity(log, record.provider) if log.exists() else None
+
+
 def limit_hit(logs: Path, record: RunRecord) -> activity.LimitHit | None:
     """The limit the run ran into, Claude's or Codex's, with its reset when the log names one."""
-    log = logs / record.log
-    return activity.activity(log, record.provider).limit_hit if log.exists() else None
+    seen = run_activity(logs, record)
+    return seen.limit_hit if seen else None
 
 
 def with_reset(hit: activity.LimitHit | None) -> activity.LimitHit | None:
@@ -266,13 +272,19 @@ def launch(job: RunnableJob, lock: int, board: Board, strategy: Strategy) -> Run
 
 def finish(
     run: Run, stuck: dict[str, str], strategy: Strategy, limit: activity.LimitHit | None = None,
+    background_stopped: bool = False,
 ) -> RunRecord:
-    """Release the run's lock and record how it ended; a task that did not move is marked skipped."""
+    """Release the run's lock and record how it ended; a task that did not move is marked skipped.
+
+    *background_stopped*: Claude Code cut the run short, though its exit code says it went well.
+    """
     os.close(run.lock)
     code = run.process.returncode
     fingerprint = strategy.fingerprint(run.task.key)
     moved = fingerprint != run.record.fingerprint
     place, label = run.task.place, run.task.label
+    if background_stopped:
+        say(f"{place}: задача {label} — прогон оборван: фоновая работа агента не закончилась в срок")
     if limit is not None and limit.is_outage:
         # Not the task's fault either: the runner could not reach its API.
         name = runners.NAMES.get(run.record.provider, run.record.provider)
@@ -296,8 +308,9 @@ def finish(
 
 def _ended(state: State, run: Run, stuck: dict[str, str], strategy: Strategy, logs: Path) -> None:
     """Record that this daemon's *run* has ended: the last run, and its runner's limit if it ran out of it."""
-    limited = with_reset(limit_hit(logs, run.record))
-    state.last = finish(run, stuck, strategy, limited)
+    seen = run_activity(logs, run.record)
+    limited = with_reset(seen.limit_hit if seen else None)
+    state.last = finish(run, stuck, strategy, limited, bool(seen and seen.background_stopped))
     state.runs.remove(run.record)
     _remember_limit(state, state.last.provider, limited)
 

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.support import CODEX_LIMIT_LOG, CODEX_LIMIT_MESSAGE, codex_rate_limits, event, rate_limit
+from tests.support import BACKGROUND_STOPPED, CODEX_LIMIT_LOG, CODEX_LIMIT_MESSAGE, codex_rate_limits, event, rate_limit
 
 
 def test_the_log_tells_what_the_run_did_and_what_it_cost(activity, tmp_path):
@@ -226,3 +226,16 @@ def test_a_codex_failure_of_the_task_itself_is_no_outage(activity, tmp_path):
     log.write_text(event(type="turn.failed", error={"message": "unexpected status 400 Bad Request: invalid model"}),
                    encoding="utf-8")
     assert activity.activity(log, "codex").limit_hit is None
+
+
+def test_a_claude_run_whose_background_work_was_stopped_tells_it(activity, tmp_path):
+    ended = event(type="result", subtype="success", is_error=False, terminal_reason="completed", result="Жду форк.")
+    log = tmp_path / "run.jsonl"
+    log.write_text(f"{BACKGROUND_STOPPED}\n{ended}\n", encoding="utf-8")
+    seen = activity.activity(log)
+    assert seen.background_stopped
+    assert seen.result == "Жду форк."
+
+    quoted = event(type="assistant", message={"content": [{"type": "text", "text": BACKGROUND_STOPPED}]})
+    log.write_text(f"{quoted}\n{ended}\n", encoding="utf-8")
+    assert not activity.activity(log).background_stopped

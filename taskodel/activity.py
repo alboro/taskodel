@@ -9,7 +9,7 @@ import json
 import re
 import subprocess
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -43,6 +43,9 @@ CODEX_OUTAGE = re.compile(
     r"|failed to connect|unexpected status 5\d\d|service unavailable|bad gateway|gateway time-?out|overloaded",
     re.IGNORECASE,
 )
+#: The line of plain text (its stderr) with which Claude Code ends a run whose background work did not
+#: finish in ``runners.CLAUDE_BACKGROUND_WAIT``: the result it writes after it looks like a success.
+CLAUDE_BACKGROUND_STOPPED = "Background tasks still running"
 #: «try again in 2 days 3 hours 5 minutes»: older versions of Codex.
 CODEX_RETRY_IN = re.compile(r"try again in\s+(?P<span>[^.]*)", re.IGNORECASE)
 SPAN_PART = re.compile(r"(\d+)\s*(day|hour|hr|minute|min|second|sec)", re.IGNORECASE)
@@ -94,6 +97,8 @@ class Activity:
     cost_usd: float | None
     subscription: SubscriptionUse | None = None
     limit_hit: LimitHit | None = None
+    #: Claude Code stopped the agent's background work and ended the run: the task is half done.
+    background_stopped: bool = False
 
 
 @dataclass(frozen=True)
@@ -301,7 +306,9 @@ def activity(log: Path, provider: runners.Provider = "claude") -> Activity:
         if provider == "codex":
             # A bare «try again at 2:55 AM» is counted from when the log was last written: the run's end.
             return _codex_activity(events, datetime.fromtimestamp(log.stat().st_mtime))
-        return _claude_activity(events)
+        seen = _claude_activity(events)
+        stream.seek(0)
+        return replace(seen, background_stopped=any(line.startswith(CLAUDE_BACKGROUND_STOPPED) for line in stream))
 
 
 def _unix_time(text: object) -> int | None:
