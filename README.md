@@ -80,7 +80,7 @@ current folder; without a command, it is `run`.
 
 | Command | What it does |
 |---|---|
-| `status` | what the daemon is busy with, what comes next, what waits for the owner, what is not pushed |
+| `status` | what the daemon is busy with, what comes next, which tasks other tasks block (and how far those must come), what waits for the owner, what is not pushed |
 | `check` | whether the settings are complete: the rules files are there, and each role the daemon runs has its section in the rules |
 | `init` | `check`, and then asks the strategy to make its structure (for folders: the folders, each with a `.gitkeep`); never overwrites what is there |
 | `start` | `check`, then switch the daemon on in launchd: it comes back after a crash and at login |

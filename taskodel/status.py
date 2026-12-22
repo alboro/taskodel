@@ -15,7 +15,7 @@ from pathlib import Path
 from . import activity, queue, runners
 from .daemon import active_limits, in_flight, reset_time
 from .locks import DAEMON_LOCK, held_lanes, is_held
-from .settings import Board, Role
+from .settings import BACKLOG, DONE, Board, Role
 from .state import RunRecord, load_state
 from .strategy import Strategy, Task
 
@@ -142,6 +142,22 @@ def _what_comes_next(
     return "Дальше по очереди: " + (", ".join(waiting) if waiting else "брать нечего")
 
 
+def _place_name(board: Board, strategy: Strategy, number: int) -> str:
+    """Whose task *number* is now: the title of its role, or the board's end it lies in."""
+    stage = strategy.where(number)
+    if stage is None:
+        return "нет на доске"
+    return "бэклог" if stage == BACKLOG else board.role(stage).title
+
+
+def _blocked_line(board: Board, strategy: Strategy, role: Role, task: Task, missing: tuple[int, ...]) -> str:
+    """What *task* waits for: how far the others must come for its role, and where each of them is now."""
+    target = role.deps_reached
+    waits = "ждёт закрытия" if target == DONE else f"ждёт, пока до роли «{board.role(target).title}» дойдёт"
+    others = ", ".join(f"{number} ({_place_name(board, strategy, number)})" for number in missing)
+    return f"  {task.place}/{task.name} — {role.title} {waits}: {others}"
+
+
 def painted(lines: list[str]) -> list[str]:
     """*lines* for a terminal: the label of each top-level line stands out, «Прогон» and «Ждут владельца» most."""
     shown = []
@@ -234,6 +250,9 @@ def status_lines(
         lines.append(f"Пропущена, пока файл не изменится: {key}")
 
     lines.append(_what_comes_next(board, strategy, assignments, state.stuck, running, limits, ready))
+    blocked = queue.blocked(board, strategy)
+    lines.append(f"Заблокированы другими задачами: {len(blocked) or 'нет'}")
+    lines.extend(_blocked_line(board, strategy, *found) for found in blocked)
     owner = queue.waiting_for_owner(board, strategy)
     lines.append(f"Ждут владельца: {len(owner) or 'нет'}")
     lines.extend(f"  {task.place}/{task.name} — {_shown_wait(task)}" for _, task in owner)

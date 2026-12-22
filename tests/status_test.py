@@ -88,6 +88,30 @@ def test_status_lists_the_tasks_waiting_for_the_owner_in_every_role(project, set
     assert not any("150-d.md" in line or "100-e.md" in line or "287-c.md" in line for line in lines[at:])
 
 
+def test_status_tells_what_each_blocked_task_waits_for(project, settings, status):
+    project.task("0-backlog", "150-a.md")
+    project.task("1-spec", "290-b.md", "**Зависит от:** 150.")
+    project.task("2-plan", "301-c.md", "**Зависит от:** 290, 100, 257.")
+    project.task("3-code", "300-d.md", "**Зависит от:** 257, 150, 999, 100 (контракты).", plan=True)
+    project.task("3-code", "302-e.md", "**Зависит от:** 257.\n\n**Ждёт владельца:** прослушивание.", plan=True)
+    project.task("4-review", "257-f.md", "**Зависит от:** —")
+    project.task("5-done", "100-g.md")
+
+    lines = _lines(project, settings, status)
+
+    at = lines.index("Заблокированы другими задачами: 2")
+    assert lines[at + 1] == "  3-code/300-d.md — реализатор ждёт закрытия: 257 (ревьюер), 150 (бэклог), 999 (нет на доске)"
+    assert lines[at + 2] == "  2-plan/301-c.md — планировщик ждёт, пока до роли «реализатор» дойдёт: 290 (спецификатор)"
+    assert lines[at + 3].startswith("Ждут владельца: 1")
+
+
+def test_a_board_with_nothing_blocked_says_so(project, settings, status):
+    project.task("3-code", "300-a.md", "**Зависит от:** 100.", plan=True)
+    project.task("5-done", "100-b.md")
+
+    assert "Заблокированы другими задачами: нет" in _lines(project, settings, status)
+
+
 def test_status_tells_a_run_that_ended_while_the_daemon_was_off(project, state, settings, status):
     project.task("3-code", "204-a.md", "**Зависит от:** —", plan=True)
     project.logs.mkdir()

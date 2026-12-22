@@ -23,6 +23,14 @@ def dependencies_reached(board: Board, strategy: Strategy, number: int, target: 
     return board.stages.index(place) >= board.stages.index(target)
 
 
+def missing_dependencies(board: Board, strategy: Strategy, role: Role, task: Task) -> tuple[int, ...]:
+    """The tasks of «Зависит от» that are not yet where *role* needs them (``deps_reached``) to take *task*."""
+    target = role.deps_reached
+    if not target:
+        return ()
+    return tuple(number for number in task.depends_on if not dependencies_reached(board, strategy, number, target))
+
+
 def takeable(board: Board, strategy: Strategy, role: Role, stuck: Mapping[str, str]) -> Iterator[Task]:
     """The tasks of *role* it may take now, in the order it takes them."""
     for task in strategy.tasks(role.key):
@@ -33,9 +41,7 @@ def takeable(board: Board, strategy: Strategy, role: Role, stuck: Mapping[str, s
             continue
         if role.needs_section and not strategy.has_section(task, role.needs_section):
             continue
-        if role.deps_reached and any(
-            not dependencies_reached(board, strategy, number, role.deps_reached) for number in task.depends_on
-        ):
+        if missing_dependencies(board, strategy, role, task):
             continue
         yield task
 
@@ -53,6 +59,19 @@ def queue(board: Board, strategy: Strategy, stuck: Mapping[str, str]) -> Iterato
 
 def next_job(board: Board, strategy: Strategy, stuck: Mapping[str, str]) -> tuple[Role, Task] | None:
     return next(queue(board, strategy, stuck), None)
+
+
+def blocked(board: Board, strategy: Strategy) -> list[tuple[Role, Task, tuple[int, ...]]]:
+    """The tasks that wait for other tasks, in the order the board takes them, each with those it waits for.
+
+    A task that also waits for the owner is not here: ``waiting_for_owner`` names it.
+    """
+    return [
+        (role, task, missing)
+        for role in board.queue_roles
+        for task in strategy.tasks(role.key)
+        if task.owner_wait is None and (missing := missing_dependencies(board, strategy, role, task))
+    ]
 
 
 def waiting_for_owner(board: Board, strategy: Strategy) -> list[tuple[Role, Task]]:
