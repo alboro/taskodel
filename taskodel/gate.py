@@ -159,13 +159,14 @@ def after_gate(code: int | None, record: RunRecord) -> str:
 
 
 def put(board: Board, strategy: Strategy, record: RunRecord, place: str, why: str) -> bool:
-    """Put the run's task into *place*, unless it lies there already; says what it did, and whether the task is there."""
+    """Bring the run's task back into *place* while it still lies beyond the run's role: wherever the agent
+    has put it itself (back to an earlier role, say), it stays. Says what it did; whether the task was moved."""
     where = f"{record.place}: задача {record.label}"
     if record.number is None:
         say(f"{where} — {why}; задача без номера, переложите её {place_title(board, place)} сами")
         return False
-    if strategy.where(record.number) == place:
-        return True
+    if not went_on(board, strategy, record):
+        return False
     move = getattr(strategy, MOVE, None)
     if not callable(move):
         say(f"{where} — {why}; стратегия не умеет переносить задачи, переложите её {place_title(board, place)} сами")

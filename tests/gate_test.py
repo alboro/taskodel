@@ -301,3 +301,24 @@ def test_a_run_begun_before_its_role_had_a_gate_ends_with_its_agent(gated, daemo
 
     assert resumed == [] and list(project.logs.glob("*.gate*")) == []
     assert state.load_state(project.logs).runs == []
+
+
+# The agent who sends the task back may well choose another place (the planner, with a
+# question to the plan): the daemon leaves the task where the agent has put it.
+def test_the_daemon_leaves_a_task_where_the_agent_has_sent_it(gated, daemon, gate, state, settings, monkeypatch):
+    project, resumed, agent = gated
+    project.write_ini(GATED_INI.format(gate="exit 1"))
+    project.task("4-review", "300-a.md")
+    monkeypatch.setattr(gate, "FIX_TRIES", 0)
+    monkeypatch.setattr(daemon, "launch", _reviewer_moves(project, daemon, state, "300-a.md", "5-done"))
+
+    def ask_the_plan(prompt):
+        (project.tasks / "2-plan").mkdir(exist_ok=True)
+        (project.tasks / "5-done" / "300-a.md").rename(project.tasks / "2-plan" / "300-a.md")
+
+    agent.act = ask_the_plan
+    _serve(project, daemon, settings)
+
+    assert (project.tasks / "2-plan" / "300-a.md").exists()
+    assert not (project.tasks / "3-code" / "300-a.md").exists()
+    assert state.load_state(project.logs).returns == {"300": 1}

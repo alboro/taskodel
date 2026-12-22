@@ -361,8 +361,9 @@ the gate has spoken.
    so. Two fixes at most.
 5. Still red: the same session writes down what fails and what it tried, and sends the
    task back to the role before its own in the order of the board (the reviewer's goes to
-   the implementer, the implementer's to the planner). If it has not, the daemon moves the
-   task there itself (the strategy's `move`). Sending back is one way among others for a
+   the implementer, the implementer's to the planner). If the task still lies beyond the
+   role, the daemon moves it there itself (the strategy's `move`); a task the agent has put
+   elsewhere (to an earlier role with a question, say) stays where it is. Sending back is one way among others for a
    task to travel back: a task may go back and forth more than once, and the ping-pong
    often improves the code, so the gate sets no limit; it tells the agent how many times
    the task has come back («Шлюз возвращает эту задачу уже 2-й раз»), and the project's
