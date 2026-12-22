@@ -135,7 +135,7 @@ def _what_comes_next(
     for role, task in queue.queue(board, strategy, stuck):
         if in_flight(task, running):
             continue
-        reason = _waiting_reason(assignments[role.key], limits, ready)
+        reason = _waiting_reason(queue.assignment(board, role, task, assignments[role.key]), limits, ready)
         waiting.append(f"{task.place}/{task.name}" + (f" ({reason})" if reason else ""))
         if len(waiting) == QUEUE_SHOWN:
             break
@@ -156,6 +156,16 @@ def _blocked_line(board: Board, strategy: Strategy, role: Role, task: Task, miss
     waits = "ждёт закрытия" if target == DONE else f"ждёт, пока до роли «{board.role(target).title}» дойдёт"
     others = ", ".join(f"{number} ({_place_name(board, strategy, number)})" for number in missing)
     return f"  {task.place}/{task.name} — {role.title} {waits}: {others}"
+
+
+def _named_model_line(board: Board, task: Task, named: queue.NamedModels) -> str:
+    """The presets a task names for its roles, with what they stand for, or why nobody takes the task."""
+    if named.problem:
+        told = f"ОШИБКА в строке «Модель», задачу не берут: {named.problem}"
+    else:
+        told = ", ".join(f"{board.role(key).title}: {preset} ({board.role(key).presets[preset].label})"
+                         for key, preset in named.presets.items())
+    return f"  {task.place}/{task.name} — {told}"
 
 
 def painted(lines: list[str]) -> list[str]:
@@ -250,6 +260,9 @@ def status_lines(
         lines.append(f"Пропущена, пока файл не изменится: {key}")
 
     lines.append(_what_comes_next(board, strategy, assignments, state.stuck, running, limits, ready))
+    if own := queue.named_models(board, strategy):
+        lines.append(f"Своя модель у задач: {len(own)}")
+        lines.extend(_named_model_line(board, task, named) for _, task, named in own)
     blocked = queue.blocked(board, strategy)
     lines.append(f"Заблокированы другими задачами: {len(blocked) or 'нет'}")
     lines.extend(_blocked_line(board, strategy, *found) for found in blocked)

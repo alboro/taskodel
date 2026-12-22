@@ -10,7 +10,9 @@ the end of the line first, so a task is finished before another is begun.
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 
+from .runners import Assignment
 from .settings import Board, Role
 from .strategy import Strategy, Task
 
@@ -31,6 +33,43 @@ def missing_dependencies(board: Board, strategy: Strategy, role: Role, task: Tas
     return tuple(number for number in task.depends_on if not dependencies_reached(board, strategy, number, target))
 
 
+@dataclass(frozen=True)
+class NamedModels:
+    """What the «Модель» line of a task says: role key → preset, or why it cannot be played."""
+
+    presets: Mapping[str, str]
+    problem: str | None = None
+
+
+def models_of(board: Board, task: Task) -> NamedModels:
+    """The presets *task* names, checked whole: a slip for one role is not left for that role to meet."""
+    presets: dict[str, str] = {}
+    for named, preset in task.models:
+        if not preset:
+            return NamedModels({}, f"нужно «<роль> — <пресет>», а не «{named}»")
+        role = next((role for role in board.roles if role.runs and named.lower() in (role.key, role.title.lower())), None)
+        if role is None:
+            titles = ", ".join(role.title for role in board.roles if role.runs)
+            return NamedModels({}, f"нет роли «{named}», есть: {titles}")
+        if preset not in role.presets:
+            return NamedModels({}, f"у роли «{role.title}» нет пресета «{preset}», есть: {', '.join(role.presets)}")
+        if role.key in presets:
+            return NamedModels({}, f"роль «{role.title}» названа дважды")
+        presets[role.key] = preset
+    return NamedModels(presets)
+
+
+def assignment(board: Board, role: Role, task: Task, usual: Assignment) -> Assignment:
+    """Who plays *task* in *role*: the preset the task names, and only it (no standby, no quota switch), else *usual*."""
+    preset = models_of(board, task).presets.get(role.key)
+    return role.presets[preset] if preset else usual
+
+
+def named_models(board: Board, strategy: Strategy) -> list[tuple[Role, Task, NamedModels]]:
+    """The tasks on the board that name their own models, role by role."""
+    return [(role, task, models_of(board, task)) for role in board.roles for task in strategy.tasks(role.key) if task.models]
+
+
 def takeable(board: Board, strategy: Strategy, role: Role, stuck: Mapping[str, str]) -> Iterator[Task]:
     """The tasks of *role* it may take now, in the order it takes them."""
     for task in strategy.tasks(role.key):
@@ -43,6 +82,8 @@ def takeable(board: Board, strategy: Strategy, role: Role, stuck: Mapping[str, s
             continue
         if missing_dependencies(board, strategy, role, task):
             continue
+        if models_of(board, task).problem:
+            continue  # never on a model nobody asked for: ``status`` tells what is wrong
         yield task
 
 

@@ -77,12 +77,6 @@ def run_activity(logs: Path, record: RunRecord) -> activity.Activity | None:
     return activity.activity(log, record.provider) if log.exists() else None
 
 
-def limit_hit(logs: Path, record: RunRecord) -> activity.LimitHit | None:
-    """The limit the run ran into, Claude's or Codex's, with its reset when the log names one."""
-    seen = run_activity(logs, record)
-    return seen.limit_hit if seen else None
-
-
 def with_reset(hit: activity.LimitHit | None) -> activity.LimitHit | None:
     """*hit* with a reset: a runner that did not name one rests for ``UNKNOWN_RESET_SECONDS``;
     one that could not reach its API, for ``OUTAGE_REST_SECONDS``."""
@@ -218,19 +212,21 @@ def runnable_job(
     """The first task, role by role from the end of the board, that one of its role's runners can take now.
 
     Only the roles of *lane*, when it is given; a task one of the runs *running* is busy with is passed over.
+    A task that names its own model waits for that model while the role's next tasks go on.
     """
     available = Availability(board, limits if limits is not None else {}, readiness)
     for role in board.queue_roles:
         if lane is not None and role.lane != lane:
             continue
-        task = next((task for task in queue.takeable(board, strategy, role, stuck) if not in_flight(task, running)),
-                    None)
-        if task is None:
-            continue
-        chosen = selection(assignments[role.key], available)
-        if chosen is not None:
-            assignment, access, note = chosen
-            return RunnableJob(role, task, assignment, access, note)
+        for task in queue.takeable(board, strategy, role, stuck):
+            if in_flight(task, running):
+                continue
+            usual = assignments[role.key]
+            wanted = queue.assignment(board, role, task, usual)
+            chosen = selection(wanted, available)
+            if chosen is not None:
+                assignment, access, note = chosen
+                return RunnableJob(role, task, assignment, access, note if wanted is usual else "модель названа в задаче")
     return None
 
 
@@ -317,7 +313,8 @@ def _ended(state: State, run: Run, stuck: dict[str, str], strategy: Strategy, lo
 
 def _ended_unseen(state: State, record: RunRecord, logs: Path) -> None:
     """Record that a run an earlier daemon started has ended."""
-    limited = with_reset(limit_hit(logs, record))
+    seen = run_activity(logs, record)
+    limited = with_reset(seen.limit_hit if seen else None)
     if limited is not None:
         say(f"{record.place}: задача {record.label} — прогон кончился на лимите: "
             f"{limit_message(record.provider, limited)}")

@@ -17,8 +17,8 @@ import pytest
 
 from tests.support import (
     BACKGROUND_STOPPED,
-    CODEX_LIMIT_LOG, CODEX_LIMIT_MESSAGE, DEMO_INI, ONE_ROLE_INI, EndedProcess, GoingProcess, codex_rate_limits, event,
-    rate_limit,
+    CODEX_LIMIT_LOG, CODEX_LIMIT_MESSAGE, DEMO_INI, FABLE_INI, ONE_ROLE_INI, EndedProcess, GoingProcess,
+    codex_rate_limits, event, rate_limit,
 )
 
 
@@ -710,3 +710,45 @@ def test_a_run_an_earlier_daemon_started_ends_in_its_own_lane(project, daemon, l
     saved = state.load_state(project.logs)
     assert saved.runs == [going]
     assert (saved.last.label, saved.last.lane) == ("301", "plan") and saved.last.finished is not None
+
+
+def test_a_task_that_names_its_model_runs_on_it(project, daemon, state, status, settings, runners, monkeypatch, capsys):
+    project.write_ini(FABLE_INI)
+    project.task("4-review", "375-queue.md", "**Модель:** ревьюер — fable (владелец, 22 декабря).")
+    monkeypatch.setattr(runners, "check", _ready(runners))
+    launch, taken = _launches(daemon, state)
+    monkeypatch.setattr(daemon, "launch", launch)
+    board = project.board()
+    strategy = project.strategy(board)
+    assignments = settings.assignments(board)
+
+    lines = status.status_lines(board, strategy, assignments, project.dir / "agent.plist")
+    assert daemon.serve(board, strategy, assignments, interval=0, once=True) == 0
+
+    assert _played(taken) == [("375-queue.md", "claude claude-fable-5-2/high")]
+    assert taken[0].note == "модель названа в задаче"
+    at = lines.index("Своя модель у задач: 1")
+    assert lines[at + 1] == "  4-review/375-queue.md — ревьюер: fable (claude claude-fable-5-2/high)"
+
+
+# A model a person asked for is not swapped for the standby: the task waits, the others go on.
+def test_a_task_that_names_its_model_waits_for_it_while_the_others_go_on(project, daemon, state, status, settings,
+                                                                          activity, runners, monkeypatch):
+    project.write_ini(FABLE_INI)
+    project.task("4-review", "375-queue.md", "**Модель:** ревьюер — fable.")
+    project.task("4-review", "376-other.md", "**Зависит от:** —")
+    spent = activity.LimitHit(int(daemon.time.time()) + 3600, "five_hour")
+    state.save_state(project.logs, state.State(limits={"claude": spent}))
+    monkeypatch.setattr(runners, "check", _ready(runners))
+    launch, taken = _launches(daemon, state)
+    monkeypatch.setattr(daemon, "launch", launch)
+    board = project.board()
+    strategy = project.strategy(board)
+    assignments = settings.assignments(board)
+
+    lines = status.status_lines(board, strategy, assignments, project.dir / "agent.plist")
+    assert daemon.serve(board, strategy, assignments, interval=0, once=True) == 0
+
+    assert _played(taken) == [("376-other.md", "codex gpt-6.2-astra/high")]
+    assert (f"Дальше по очереди: 4-review/375-queue.md (ждёт сброса лимита до {daemon.reset_time(spent)}), "
+            "4-review/376-other.md (пойдёт на Codex)") in lines

@@ -137,3 +137,19 @@ def test_the_folders_section_names_a_folder_for_every_stage(project, settings, o
 
     with pytest.raises(settings.SettingsError, match=pattern):
         project.strategy()
+
+
+@pytest.mark.parametrize(("line", "named"), [
+    ("**Модель:** ревьюер — fable.", (("ревьюер", "fable"),)),
+    ("**Модель:** ревьюер — fable (владелец, 22 декабря: очень важная задача, а не — opus).", (("ревьюер", "fable"),)),
+    ("**Модель:** Планировщик: codex, reviewer - fable-xhigh.", (("Планировщик", "codex"), ("reviewer", "fable-xhigh"))),
+    ("**Модель:** fable", (("fable", ""),)),
+    ("**Модель:**", (("", ""),)),
+    ("**Зависит от:** —", ()),
+])
+def test_the_models_a_task_names_for_its_roles(project, line, named):
+    project.task("4-review", "375-a.md", line)
+
+    [task] = project.strategy().tasks("reviewer")
+
+    assert task.models == named

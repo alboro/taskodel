@@ -62,6 +62,11 @@ reviewer = 4-review
 done = 5-done
 """
 
+#: The demo board whose reviewer also has a second Claude preset, for a task that names it.
+FABLE_INI = DEMO_INI.replace(
+    "preset.opus = claude opus high\n", "preset.opus = claude opus high\npreset.fable = claude claude-fable-5-2 high\n",
+)
+
 #: A board of one role whose tasks lie in the board's root, and no Codex.
 ONE_ROLE_INI = """\
 [board]

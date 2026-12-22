@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
-from tests.support import ONE_ROLE_INI, codex_rate_limits, event
+from tests.support import FABLE_INI, ONE_ROLE_INI, codex_rate_limits, event
 
 
 def _lines(project, settings, status, assignments=None):
@@ -275,3 +275,20 @@ def test_on_a_terminal_the_run_and_the_owner_labels_are_coloured_and_the_others_
         f"{status.OWNER_LABEL}Ждут владельца:{status.PLAIN} 2",
     ]
     assert status.painted(["Ждут владельца: нет"]) == [f"{status.LABEL}Ждут владельца:{status.PLAIN} нет"]
+
+
+def test_status_names_a_task_whose_model_cannot_be_played(project, settings, status):
+    project.write_ini(FABLE_INI)
+    project.task("1-spec", "290-a.md", "**Модель:** ревьюер — fabel.")
+
+    lines = _lines(project, settings, status)
+
+    at = lines.index("Своя модель у задач: 1")
+    assert lines[at + 1] == ("  1-spec/290-a.md — ОШИБКА в строке «Модель», задачу не берут: "
+                             "у роли «ревьюер» нет пресета «fabel», есть: opus, fable, codex")
+
+
+def test_a_board_whose_tasks_name_no_model_says_nothing_of_it(project, settings, status):
+    project.task("4-review", "287-a.md", "**Зависит от:** —")
+
+    assert not any(line.startswith("Своя модель") for line in _lines(project, settings, status))

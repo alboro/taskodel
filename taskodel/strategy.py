@@ -41,6 +41,9 @@ class Task:
     owner_wait: str | None = None
     raised: bool = False
     depends_on: tuple[int, ...] = ()
+    #: Who a person wants to play the task: the role as the task names it → the preset's name, unchecked
+    #: (``queue.named_models`` checks them); a piece that is no such pair has an empty preset.
+    models: tuple[tuple[str, str], ...] = ()
 
 
 class Strategy(typing.Protocol):

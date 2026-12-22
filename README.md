@@ -13,7 +13,7 @@ to stay plain and readable from the outside: Python's standard library, no
 dependencies, modules under four hundred lines.
 
 **Language.** For now Taskodel speaks Russian: the short prompt it gives an agent, the
-task lines it reads (`**Зависит от:**`, `**Ждёт владельца:**`, `**Приоритет:**`) and the
+task lines it reads (`**Зависит от:**`, `**Ждёт владельца:**`, `**Приоритет:**`, `**Модель:**`) and the
 output of its commands. The example rules in `examples/rules.md` are in Russian to
 match.
 
@@ -185,6 +185,8 @@ A task's lines are read between its title and its first `## ` section:
 **Ждёт владельца:** what exactly.
 
 **Приоритет:** out of turn, in the owner's words.
+
+**Модель:** ревьюер — fable (why).
 ```
 
 - «Зависит от» (depends on): the numbers up to the first bracket or full stop; `—` means
@@ -192,6 +194,10 @@ A task's lines are read between its title and its first `## ` section:
 - «Ждёт владельца» (waits for the owner): the paragraph up to a blank line. While the
   line is there, the queue does not take the task; `status` lists such tasks apart.
 - «Приоритет» (priority): the task is raised and taken before the others.
+- «Модель» (model): the presets that play this task instead of the roles' defaults, as
+  `<role> — <preset>` pairs with commas between them; a role is called by its `title` or its key,
+  a preset by its name in `taskodel.ini`, never by a model, so a new version of the model is
+  one edit there. A remark goes in brackets. See «A task's own model» below.
 - A `## <heading>` section, for `needs_section`: the heading is followed by a space or
   the end of the line.
 
@@ -227,7 +233,8 @@ are checked:
 `Task` has the fields `key` (the task's key where it lies now: for folders, the file's
 path), `label` (the number, or the name of a raw task), `number` (or `None`), `place`
 (where it lies: for `status` and for the name of a run's log), `name` (how `status`
-calls the task), `owner_wait`, `raised`, `depends_on`.
+calls the task), `owner_wait`, `raised`, `depends_on`, `models` (pairs of a role and a
+preset as the task names them; Taskodel checks them).
 
 An optional sixth answer, `prepare` (called as `prepare()`), makes the place where the
 strategy keeps its tasks and returns a list of what it made; `init` calls it. Without
@@ -282,6 +289,14 @@ while `taskodel.ini` stays the same.
   (`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`; a value in the daemon's own environment wins,
   `0` waits without end). A run that was cut short all the same is told as «оборван» in
   the daemon's log and in `status`, whatever its exit code.
+- **A task's own model.** A person may give one task a stronger or a cheaper model with its
+  «Модель» line; add the preset to the role first (`preset.fable = claude <model> high`,
+  the default stays). The daemon reads the line itself, no agent takes part, and plays
+  exactly that preset: with its subscription spent the task waits for it and does not go
+  to the standby preset or through the quota switch, while the role's other tasks go on.
+  The line wins over `--<role> <preset>`. A line with an unknown role or preset stops the
+  task instead of running it on the default. `status` lists such tasks under «Своя модель
+  у задач», with what each preset stands for or what is wrong with the line.
 - **The quota switch.** For a role with `quota_below` and `quota_switch_to`, while both
   runners can play, a short request to Claude comes first: if less than the threshold is
   left of the five-hour window, the role's Codex preset plays. If Claude does not tell

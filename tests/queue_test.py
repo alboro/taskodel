@@ -8,7 +8,9 @@ One simple daemon: it looks for a task in each role's place and starts an agent 
 
 from __future__ import annotations
 
-from tests.support import ONE_ROLE_INI
+import pytest
+
+from tests.support import FABLE_INI, ONE_ROLE_INI
 
 
 def _next(project, queue, role_key: str, stuck=None):
@@ -134,3 +136,46 @@ def test_the_tasks_waiting_for_the_owner_role_by_role(project, queue):
     assert [(role.key, task.number) for role, task in waiting] == [
         ("specifier", 290), ("realizator", 297), ("realizator", 300),
     ]
+
+
+def _assignment(project, queue, settings, header: str, role_key: str = "reviewer"):
+    project.write_ini(FABLE_INI)
+    project.task("4-review", "375-a.md", header)
+    board = project.board()
+    [task] = project.strategy(board).tasks("reviewer")
+    return queue.assignment(board, board.role(role_key), task, settings.assignments(board)[role_key])
+
+
+def test_a_task_names_the_preset_that_plays_its_role(project, queue, settings):
+    chosen = _assignment(project, queue, settings, "**Модель:** ревьюер — fable (владелец).")
+
+    assert chosen.label == "claude claude-fable-5-2/high"
+    # Exactly the named one: neither the standby preset nor the quota switch takes its place.
+    assert chosen.standby is None and chosen.quota_fallback is None
+
+
+def test_the_other_roles_of_such_a_task_keep_their_own_preset(project, queue, settings):
+    chosen = _assignment(project, queue, settings, "**Модель:** ревьюер — fable.", "realizator")
+
+    assert chosen.label == "claude sonnet/high" and chosen.standby.label == "codex gpt-6.2-sol/high"
+
+
+@pytest.mark.parametrize(("line", "problem"), [
+    ("ревьюер — fabel", "у роли «ревьюер» нет пресета «fabel», есть: opus, fable, codex"),
+    ("ревьер — fable", "нет роли «ревьер», есть: планировщик, реализатор, ревьюер"),
+    ("спецификатор — fable", "нет роли «спецификатор», есть: планировщик, реализатор, ревьюер"),
+    ("fable", "нужно «<роль> — <пресет>», а не «fable»"),
+    ("", "нужно «<роль> — <пресет>», а не «»"),
+    ("ревьюер — fable, reviewer — opus", "роль «ревьюер» названа дважды"),
+])
+def test_a_line_that_cannot_be_played_stops_the_task_and_says_why(project, queue, settings, line, problem):
+    project.write_ini(FABLE_INI)
+    project.task("4-review", "375-a.md", f"**Модель:** {line}")
+    project.task("4-review", "376-b.md", "**Зависит от:** —")
+    board = project.board()
+    strategy = project.strategy(board)
+
+    # The task is not played on a model nobody asked for; the next one goes on.
+    assert [task.number for task in queue.takeable(board, strategy, board.role("reviewer"), {})] == [376]
+    [(role, task, told)] = queue.named_models(board, strategy)
+    assert (role.key, task.number, told.problem) == ("reviewer", 375, problem)

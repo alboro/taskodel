@@ -4,8 +4,8 @@
 """The folders strategy: a folder for each stage of the board, a file for each task.
 
 A task is ``<number>-<name>.md``, or a raw ``<name>.md`` a person put straight into a
-role's folder. Its lines — «Зависит от», «Ждёт владельца», «Приоритет» — stand between
-its title and its first ``## `` section.
+role's folder. Its lines — «Зависит от», «Ждёт владельца», «Приоритет», «Модель» — stand
+between its title and its first ``## `` section.
 """
 
 from __future__ import annotations
@@ -26,6 +26,11 @@ DEPENDS_ON = re.compile(r"^\*\*Зависит от:\*\*(.*)$", re.M)
 #: The «Ждёт владельца» line: its paragraph, up to the blank line after it.
 OWNER_WAIT = re.compile(r"^\*\*Ждёт владельца:\*\*(.*?)(?:\n[ \t]*\n|\Z)", re.M | re.S)
 RAISED = "**Приоритет:**"
+#: The «Модель» line: its paragraph, up to the blank line after it.
+MODELS = re.compile(r"^\*\*Модел[ьи]:\*\*(.*?)(?:\n[ \t]*\n|\Z)", re.M | re.S)
+REMARK = re.compile(r"\([^)]*(?:\)|\Z)")
+#: «ревьюер — fable»; a hyphen parts the two only between spaces: a preset's name may have one.
+ROLE_AND_PRESET = re.compile(r"(.+?)(?:\s*[—–:]\s*|\s+-\s+)(\S+)")
 
 
 def is_task_file(name: str) -> bool:
@@ -50,6 +55,17 @@ def owner_wait(header: str) -> str | None:
     """The text of the «Ждёт владельца» line, on one line; ``None`` without the line."""
     found = OWNER_WAIT.search(header)
     return " ".join(found.group(1).split()) if found else None
+
+
+def models(header: str) -> tuple[tuple[str, str], ...]:
+    """The pairs «role — preset» of «Модель», remarks in brackets apart; a piece that is no pair keeps its text."""
+    named = []
+    for text in MODELS.findall(header):
+        for piece in re.split("[,;]", " ".join(REMARK.sub(" ", text).split())):
+            piece = piece.strip().rstrip(".").rstrip()
+            pair = ROLE_AND_PRESET.fullmatch(piece)
+            named.append((pair.group(1), pair.group(2)) if pair else (piece, ""))
+    return tuple(named)
 
 
 def _sort_key(task: Task) -> tuple[bool, bool, int, str]:
@@ -103,6 +119,7 @@ class Folders:
             owner_wait=owner_wait(header),
             raised=RAISED in header,
             depends_on=depends_on(header),
+            models=models(header),
         )
 
     def tasks(self, role: str) -> list[Task]:
