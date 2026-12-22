@@ -48,6 +48,18 @@ class RunRecord:
     moved: bool | None = None
     #: The lane of the role: the run holds that lane's lock.
     lane: str = DEFAULT_LANE
+    #: The task's number when the run began (``None`` — a raw task): where it went is asked by it.
+    number: int | None = None
+    #: The agent's session, to go on with it after the test gate: Claude's id; Codex's, once read from the log.
+    session: str | None = None
+    #: What the run does now (``gate.py``): ``agent``, then ``gate``, ``fix``, ``green`` or ``back``.
+    stage: str = "agent"
+    #: The log of the stage after the agent's own (the gate's output, a resumed session's stream).
+    step_log: str | None = None
+    #: How many times the agent has fixed what the gate found in this run.
+    fixes: int = 0
+    #: The role's gate when the run began: a run checks only the gate its agent's rules were written for.
+    gate: str | None = None
 
 
 @dataclass
@@ -66,6 +78,10 @@ class State:
     limits: dict[str, LimitHit] = field(default_factory=dict)
     #: The assignments of the running daemon, including any startup overrides: role key → who plays it.
     assignments: dict[str, runners.Assignment] = field(default_factory=dict)
+    #: Task label → how many times the test gate has sent it back; gone once its gate is green.
+    returns: dict[str, int] = field(default_factory=dict)
+    #: Task label → the runner whose run of it ended on a limit midway: the next run goes on with its work.
+    cut: dict[str, str] = field(default_factory=dict)
 
 
 def _record(value: dict | None) -> RunRecord | None:
@@ -102,6 +118,8 @@ def load_state(logs: Path) -> State:
             limits=_limits(data),
             assignments={role: runners.recorded_assignment(assignment)
                          for role, assignment in (data.get("assignments") or {}).items()},
+            returns={label: int(times) for label, times in (data.get("returns") or {}).items()},
+            cut=dict(data.get("cut") or {}),
         )
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return State()

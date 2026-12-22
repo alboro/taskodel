@@ -5,8 +5,11 @@ turn it is. Once a minute the daemon looks at the board and starts a fresh agent
 Code or Codex) on the next task, in the role that task is waiting for: planner,
 implementer, reviewer or any other. One agent at a time in a lane: the roles of one lane
 wait for each other, while a role in a lane of its own (a planner who writes only into
-its task, say) works beside them. The roles, their order, their lanes, who plays them
-and where the tasks come from are the project's settings, not code.
+its task, say) works beside them. A role may have a test gate: once its agent has moved
+the task on, the daemon runs the project's tests, once, and the same agent session
+finishes the task, fixes what failed, or sends the task back. The roles, their order,
+their lanes, their gates, who plays them and where the tasks come from are the project's
+settings, not code.
 
 The code was written by agents under the owner's direction: honest vibe code. It tries
 to stay plain and readable from the outside: Python's standard library, no
@@ -85,7 +88,7 @@ current folder; without a command, it is `run`.
 | `init` | `check`, and then asks the strategy to make its structure (for folders: the folders, each with a `.gitkeep`); never overwrites what is there |
 | `start` | `check`, then switch the daemon on in launchd: it comes back after a crash and at login |
 | `stop` | switch it off until the next `start`; the runs already started finish |
-| `run` | the daemon in this terminal, until Ctrl-C; `--once`: one task, wait for its run; `--interval N`: seconds between looks at the board (60) |
+| `run` | the daemon in this terminal, until Ctrl-C; `--once`: one task, wait for its run (the gate's stages too); `--interval N`: seconds between looks at the board (60) |
 | `pin` | store the Claude token in the keychain |
 | `codex-login` | sign in to ChatGPT in the board's Codex profile |
 
@@ -138,7 +141,9 @@ lowercase Latin letter followed by letters, digits and `_`; the board's words
 | `default` | the default preset; present exactly when there are presets | if there are `preset.*` keys |
 | `preset.<name>` | a preset: `<runner> <model> <effort>`, where the runner is `claude` or `codex`. A role without presets is played by a person: the daemon never runs it. A preset on the other runner stands by (see «Limits and the standby preset» below) | no |
 | `quota_below` | a percentage: when less than this is left of Claude's five-hour window, the role plays on Codex | no, only together with `quota_switch_to` |
-| `quota_switch_to` | the Codex preset of the same role to switch to; it is also the role's standby preset | no, only together with `quota_below` |
+| `week_below` | a percentage: when less than this is left of Claude's weekly window, the role plays on Codex | no, only together with `quota_switch_to` |
+| `quota_switch_to` | the Codex preset of the same role to switch to; it is also the role's standby preset | no, only together with `quota_below`, `week_below` or both |
+| `gate` | the test gate: a shell command, run in the project's root, that the role's work must pass once its agent has moved the task on (see «The test gate» below). Only for a role the daemon plays | no |
 
 **Lanes.** Every role the daemon plays is in a lane: the common lane `main`, unless its
 `lane` names another. A lane has one run at a time; different lanes run at the same time.
@@ -240,6 +245,12 @@ An optional sixth answer, `prepare` (called as `prepare()`), makes the place whe
 strategy keeps its tasks and returns a list of what it made; `init` calls it. Without
 the method, `init` makes nothing.
 
+An optional seventh, `move` (called as `move(number, place)`), puts the task with this
+number into the place (a role key, `backlog` or `done`); the test gate calls it when an
+agent has not sent back a task whose gate stays red, or when a session cannot go on.
+Without the method the daemon says in its log where the task should go, and a person
+moves it.
+
 When a strategy lacks an answer, `check` and every other command name the missing one.
 A strategy is code in Taskodel's language: a port to another language rewrites it,
 while `taskodel.ini` stays the same.
@@ -297,11 +308,16 @@ while `taskodel.ini` stays the same.
   The line wins over `--<role> <preset>`. A line with an unknown role or preset stops the
   task instead of running it on the default. `status` lists such tasks under «Своя модель
   у задач», with what each preset stands for or what is wrong with the line.
-- **The quota switch.** For a role with `quota_below` and `quota_switch_to`, while both
-  runners can play, a short request to Claude comes first: if less than the threshold is
-  left of the five-hour window, the role's Codex preset plays. If Claude does not tell
-  what is left, the chosen preset plays. If Codex is spent or not ready, Claude plays and
-  is not asked.
+- **The quota switch.** For a role with `quota_switch_to` and `quota_below`, `week_below`
+  or both, while both runners can play, a short request to Claude comes first: if less
+  than `quota_below` is left of the five-hour window, or less than `week_below` of the
+  weekly one, the role's Codex preset plays. If Claude does not tell what is left, the
+  chosen preset plays. If Codex is spent or not ready, Claude plays and is not asked.
+- **A run cut short goes on.** A run whose agent did some work and then ended on a limit or
+  a lost connection leaves its changes in the working tree. The task's next run, on
+  whichever runner, is told so: read what the task says and `git diff` of its files, and go
+  on instead of beginning anew. `status` lists such tasks («Продолжат работу оборванного
+  прогона»); the note goes once the task has a run that ends as usual.
 - **A runner that is not available** (no token, no Codex sign-in, no CLI): a role plays
   on its standby preset, or waits while the other runners' tasks go on; `status` gives
   the reason.
@@ -317,9 +333,47 @@ while `taskodel.ini` stays the same.
   spend the limit.
 - **The Mac does not sleep** while a run is going.
 - **Logs.** `<logs>/<time>-<place>-<label>.jsonl` is the output of each run,
-  `<logs>/daemon.log` the daemon's log, `<logs>/state.json` the daemon's memory.
+  `<logs>/daemon.log` the daemon's log, `<logs>/state.json` the daemon's memory. A run
+  with a gate adds `<run>.gate<N>.log` (the gate's output, its exit code beside it in
+  `<run>.gate<N>.code`) and the streams of the session it went on with: `<run>.fix<N>.jsonl`,
+  `<run>.green.jsonl`, `<run>.back.jsonl`.
 - **A manual session takes no lock.** While the daemon is on, do not take its roles'
   tasks by hand: stop the daemon first.
+
+## The test gate
+
+A role with `gate` has its work checked by the project's tests, and the tests run once
+for a task, not once per role: the agents run only the tests of their own step while they
+work, and the gate runs the whole command once the work is done. Put the gate on the
+role that finishes a task, the reviewer say, and let its rules hold back the commit until
+the gate has spoken.
+
+1. The role's agent does its work and moves the task on, as its rules say. A task that
+   stayed where it was, went back, or went to the backlog has no gate.
+2. The daemon runs `gate` in the project's root with its own environment (no agent's
+   account), still holding the lane's lock: no other run of the lane meets the tests
+   half way. The gate's output goes to `<run>.gate<N>.log`.
+3. Green: the same agent session (Claude's `--resume`, Codex's `exec resume`) is told
+   «Шлюз тестов зелёный … Заверши задачу по правилам своей роли» and finishes the task:
+   what finishing is, a commit or a push, its rules say.
+4. Red: the same session gets the end of the output and the path of the whole of it, fixes
+   what failed, and the gate runs again. A test of another task it leaves alone and says
+   so. Two fixes at most.
+5. Still red: the same session writes down what fails and what it tried, and sends the
+   task back to the role before its own in the order of the board (the reviewer's goes to
+   the implementer, the implementer's to the planner). If it has not, the daemon moves the
+   task there itself (the strategy's `move`). Sending back is one way among others for a
+   task to travel back: a task may go back and forth more than once, and the ping-pong
+   often improves the code, so the gate sets no limit; it tells the agent how many times
+   the task has come back («Шлюз возвращает эту задачу уже 2-й раз»), and the project's
+   rules say when that is enough to ask the owner.
+
+A session that cannot go on, because its runner is spent or not ready, its id is unknown,
+or it ended on a limit, leaves its task to a fresh run of its own role: the daemon puts
+the task back into that role's place. A daemon stopped in the middle of a gate goes on
+with it when it starts again: the gate writes its exit code to a file. `status` shows
+what a run is at («шлюз тестов», «починка после шлюза», «завершение после шлюза»,
+«возврат после шлюза») and the tasks the gate has sent back, with how many times.
 
 ## Porting to another language
 

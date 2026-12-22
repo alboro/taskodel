@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 #: The board's command. Taskodel is not installed: a project calls it by this path.
@@ -16,3 +17,8 @@ def board_command(word: str) -> str:
     home = Path.home()
     script = f"~/{SCRIPT.relative_to(home)}" if home in SCRIPT.parents else str(SCRIPT)
     return f"{script} {word}"
+
+
+def say(message: str) -> None:
+    """A line of the daemon's log: the time, then the message."""
+    print(f"{datetime.now():%H:%M:%S} {message}", flush=True)

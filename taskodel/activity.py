@@ -128,18 +128,27 @@ class CodexUse:
 
 @dataclass(frozen=True)
 class ClaudeQuota:
-    """Utilization of the five-hour window, as a fraction."""
+    """Utilization of the five-hour and the weekly window, as fractions."""
 
     utilization: float | None = None
+    week_utilization: float | None = None
+
+    @staticmethod
+    def _left(used: float | None) -> float | None:
+        return round(max(0.0, 100 - 100 * used), 2) if used is not None else None
 
     @property
     def remaining_percent(self) -> float | None:
-        used = self.utilization
-        return round(max(0.0, 100 - 100 * used), 2) if used is not None else None
+        return self._left(self.utilization)
 
-    def below(self, percent: int) -> bool:
-        used = self.utilization
-        return used is not None and used > (100 - percent) / 100
+    @property
+    def week_remaining_percent(self) -> float | None:
+        return self._left(self.week_utilization)
+
+    def below(self, percent: int | None, *, week: bool = False) -> bool:
+        """Whether less than *percent* is left of the five-hour window (of the weekly one with *week*)."""
+        used = self.week_utilization if week else self.utilization
+        return percent is not None and used is not None and used > (100 - percent) / 100
 
 
 def _short(text: str, limit: int = 160) -> str:
@@ -213,12 +222,7 @@ def _claude_activity(events: Iterable[dict]) -> Activity:
     return Activity(tool_calls, last_tool, last_text, result, cost, subscription, hit or outage)
 
 
-CODEX_TOOLS = {
-    "command_execution": "command",
-    "file_change": "changes",
-    "mcp_tool_call": "tool",
-    "web_search": "query",
-}
+CODEX_TOOLS = {"command_execution": "command", "file_change": "changes", "mcp_tool_call": "tool", "web_search": "query"}
 
 
 def codex_reset(message: str, written: datetime) -> int | None:
@@ -387,6 +391,6 @@ def probe_claude_quota(model: str, access: runners.Access) -> ClaudeQuota:
     except (OSError, subprocess.TimeoutExpired):
         return ClaudeQuota()
     seen = _claude_activity(_events(result.stdout.splitlines()))
-    if seen.limit_hit and seen.limit_hit.is_five_hour:
-        return ClaudeQuota(1.0)
-    return ClaudeQuota(seen.subscription.five_hour if seen.subscription else None)
+    use, hit = seen.subscription, seen.limit_hit
+    five = 1.0 if hit and hit.is_five_hour else (use.five_hour if use else None)
+    return ClaudeQuota(five, 1.0 if hit and hit.window == SEVEN_DAY_WINDOW else (use.seven_day if use else None))

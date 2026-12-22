@@ -80,6 +80,6 @@ def test_the_command_runs_from_its_folder():
 def test_the_readme_explains_every_setting_and_the_strategy_contract(settings, folders, strategy):
     readme = (REPO / "README.md").read_text(encoding="utf-8")
     names = (*settings.BOARD_KEYS, *settings.ACCOUNT_KEYS, *settings.ROLE_KEYS, *folders.KEYS,
-             *strategy.ANSWERS, "prepare", "make_strategy")
+             *strategy.ANSWERS, "prepare", "move", "make_strategy")
 
     assert [name for name in names if f"`{name}`" not in readme] == []

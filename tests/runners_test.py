@@ -204,3 +204,28 @@ def test_a_claude_run_waits_an_hour_for_its_background_work(runners):
 
     own = runners.claude_environment({"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "0"}, "sk-ant-oat01-test")
     assert own["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] == "0"
+
+
+def test_a_claude_session_gets_its_id_and_is_gone_on_with(runners):
+    assignment = runners.Assignment("claude", "opus", "high")
+
+    started = runners.command(assignment, "/bin/claude", "Ты — ревьюер.", "board 4-review 300", "id-1")
+    resumed = runners.resume_command(assignment, "/bin/claude", "id-1", "Шлюз тестов зелёный.")
+
+    assert started[started.index("--session-id") + 1] == "id-1"
+    assert "--session-id" not in runners.command(assignment, "/bin/claude", "Ты — ревьюер.", "board 4-review 300")
+    assert resumed[resumed.index("-p") + 1] == "Шлюз тестов зелёный."
+    assert resumed[resumed.index("--resume") + 1] == "id-1"
+    for flag, value in (("--model", "opus"), ("--effort", "high"), ("--permission-mode", "auto")):
+        assert resumed[resumed.index(flag) + 1] == value
+
+
+def test_a_codex_session_is_gone_on_with_by_its_id(runners):
+    resumed = runners.resume_command(runners.Assignment("codex", "gpt-6.2-sol", "high"), "/bin/codex", "thread-7",
+                                     "Шлюз тестов зелёный.")
+
+    assert resumed[:len(runners.codex_cli("/bin/codex"))] == runners.codex_cli("/bin/codex")
+    # The options of ``exec`` stand before its ``resume``.
+    assert resumed.index("--approve-for-me") < resumed.index("--json") < resumed.index("resume")
+    assert resumed[resumed.index("resume"):] == ["resume", "thread-7", "Шлюз тестов зелёный."]
+    assert resumed[resumed.index("--model") + 1] == "gpt-6.2-sol"

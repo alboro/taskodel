@@ -18,6 +18,8 @@ from .settings import BACKLOG, DONE, SETTINGS_FILE, Board, SettingsError  # noqa
 ANSWERS = ("tasks", "where", "has_section", "fingerprint", "locator")
 #: The method a strategy may have to make the structure it keeps its tasks in (``init``).
 PREPARE = "prepare"
+#: The method a strategy may have to put a task into another place (the test gate sends a task back).
+MOVE = "move"
 #: The function a project's own strategy file defines to make its strategy.
 MAKER = "make_strategy"
 #: The module name a project's strategy file is loaded under.
@@ -68,6 +70,7 @@ class Strategy(typing.Protocol):
         """What the agent gets as «your task»."""
 
     # Optional: ``prepare() -> list[str]`` makes the strategy's structure and returns what it made.
+    # Optional: ``move(number, place) -> None`` puts task *number* into *place* (a role key, ``backlog``, ``done``).
 
 
 def has_heading(text: str, title: str) -> bool:

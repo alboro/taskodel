@@ -12,8 +12,9 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from . import activity, queue, runners
-from .daemon import active_limits, in_flight, reset_time
+from . import activity, gate, queue, runners
+from .daemon import in_flight
+from .limits import active_limits, reset_time
 from .locks import DAEMON_LOCK, held_lanes, is_held
 from .settings import BACKLOG, DONE, Board, Role
 from .state import RunRecord, load_state
@@ -83,13 +84,19 @@ def _run_name(record: RunRecord) -> str:
     return f"{record.place}, задача {record.label} ({record.provider} {record.model}/{record.effort})"
 
 
+def _quota_words(fallback: runners.QuotaFallback) -> str:
+    """When the quota switch sends a Claude role to Codex: «при остатке за 5 ч < 20 % или за неделю < 10 %»."""
+    windows = (("за 5 ч", fallback.below_percent), ("за неделю", fallback.week_below))
+    return "при остатке " + " или ".join(f"{window} < {percent} %" for window, percent in windows if percent is not None)
+
+
 def _role_label(role: Role, assignment: runners.Assignment) -> str:
     fallback, standby = assignment.quota_fallback, assignment.standby
     if standby is not None:
-        quota = f", он же при остатке за 5 ч < {fallback.below_percent} %" if fallback else ""
+        quota = f", он же {_quota_words(fallback)}" if fallback else ""
         extra = f" (запасной — {standby.label}{quota})"
     elif fallback is not None:  # what a daemon of an earlier version recorded
-        extra = f" (при остатке за 5 ч < {fallback.below_percent} % — {fallback.assignment.label})"
+        extra = f" ({_quota_words(fallback)} — {fallback.assignment.label})"
     else:
         extra = ""
     return f"{role.title} — {assignment.label}{extra}"
@@ -231,9 +238,13 @@ def status_lines(
             busy = "доска занята" if len(board.lanes) == 1 else f"полоса {lane} занята"
             lines.append(f"Прогон: {busy}, но демон не записал чем")
             continue
-        lines.append(f"Прогон: {_run_name(record)}, идёт {_since(record.started)}, журнал {record.log}")
-        if (logs / record.log).exists():
-            now = activity.activity(logs / record.log, record.provider)
+        stage = f", {gate.STAGE_WORDS[record.stage]}" if record.stage in gate.STAGE_WORDS else ""
+        log = record.step_log or record.log
+        lines.append(f"Прогон: {_run_name(record)}{stage}, идёт {_since(record.started)}, журнал {log}")
+        if record.stage == gate.GATE:
+            lines.append(f"  шлюз: `{record.gate}`, попытка {record.fixes + 1} из {gate.FIX_TRIES + 1}")
+        elif (logs / log).exists():
+            now = activity.activity(logs / log, record.provider)
             use = use or now.subscription
             lines.append(f"  вызовов инструментов: {now.tool_calls}; последний — {now.last_tool or 'нет'}")
             if now.last_text:
@@ -247,17 +258,28 @@ def status_lines(
         if last.moved is None:  # nobody compared the task: does it still look as the run found it?
             last = replace(last, moved=strategy.fingerprint(last.task) != last.fingerprint)
         moved = {True: "задача сдвинулась", False: "задача не сдвинулась"}
-        ended = activity.activity(logs / last.log, last.provider) if (logs / last.log).exists() else None
+        # The words of its last session: the agent's, or those of the session the gate went on with.
+        said = last.step_log if last.step_log and last.step_log.endswith(".jsonl") else last.log
+        ended = activity.activity(logs / said, last.provider) if (logs / said).exists() else None
         price = f", по ценам API ≈ ${ended.cost_usd:.2f}" if ended and ended.cost_usd is not None else ""
         use = use or (ended.subscription if ended else None)
         code = f", код {last.exit_code}" if last.exit_code is not None else ""
         cut = ", оборван: фоновая работа не закончилась в срок" if ended and ended.background_stopped else ""
-        lines.append(f"Прошлый прогон: {_run_name(last)}, закончен {last.finished}{code}{cut}, {moved[last.moved]}{price}")
+        stage = f", {gate.STAGE_WORDS[last.stage]}" if last.stage in gate.STAGE_WORDS else ""
+        lines.append(f"Прошлый прогон: {_run_name(last)}, закончен {last.finished}{code}{cut}{stage}, "
+                     f"{moved[last.moved]}{price}")
         if ended and ended.result:
             lines.append(f"  итог: «{ended.result}»")
 
     for key in state.stuck:
         lines.append(f"Пропущена, пока файл не изменится: {key}")
+    if state.returns:
+        lines.append("Возвращены шлюзом тестов: " + ", ".join(
+            f"{label} ({times} раз{'а' if 2 <= times % 10 <= 4 and times % 100 // 10 != 1 else ''})"
+            for label, times in state.returns.items()))
+    if state.cut:
+        lines.append("Продолжат работу оборванного прогона: " + ", ".join(
+            f"{label} ({runners.NAMES.get(provider, provider)})" for label, provider in state.cut.items()))
 
     lines.append(_what_comes_next(board, strategy, assignments, state.stuck, running, limits, ready))
     if own := queue.named_models(board, strategy):

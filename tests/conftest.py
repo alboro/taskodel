@@ -63,6 +63,11 @@ def locks():
 
 
 @pytest.fixture
+def gate():
+    return _module("gate")
+
+
+@pytest.fixture
 def status():
     return _module("status")
 

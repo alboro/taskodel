@@ -19,7 +19,8 @@ DEFAULT_STRATEGY = "folders"
 BOARD_KEYS = ("project", "strategy", "rules", "logs", "branch", "remote")
 ACCOUNT_KEYS = ("claude_token", "codex_home")
 ROLE_KEYS = (
-    "title", "deps_reached", "needs_section", "lane", "default", "preset.<name>", "quota_below", "quota_switch_to",
+    "title", "deps_reached", "needs_section", "lane", "default", "preset.<name>", "quota_below", "week_below",
+    "quota_switch_to", "gate",
 )
 #: Words a role key may not be: the places of the board and the options of ``bin/taskodel``.
 RESERVED_ROLE_KEYS = ("backlog", "done", "root", "project", "interval", "once", "help")
@@ -55,6 +56,8 @@ class Role:
     needs_section: str | None
     #: The roles of one lane run one at a time; a role in a lane of its own runs beside the others.
     lane: str = DEFAULT_LANE
+    #: The test gate (``gate.py``): the command the role's work must pass once its task has moved on.
+    gate: str | None = None
 
     @property
     def section(self) -> str:
@@ -166,18 +169,28 @@ def _preset(section: str, key: str, text: str) -> Assignment:
     return Assignment(words[0], words[1], words[2])
 
 
-def _quota(section: str, given: Mapping[str, str], presets: Mapping[str, Assignment]) -> QuotaFallback | None:
-    below, switch = given.get("quota_below"), given.get("quota_switch_to")
-    if below is None and switch is None:
+def _percent(section: str, given: Mapping[str, str], key: str) -> int | None:
+    text = given.get(key)
+    if text is None:
         return None
-    if below is None or switch is None:
-        raise _fail(section, "quota_switch_to" if switch is None else "quota_below", "нужен вместе со вторым ключом квоты")
-    if not (below.isascii() and below.isdigit()) or not 1 <= int(below) <= 100:
-        raise _fail(section, "quota_below", "нужно целое число от 1 до 100")
+    if not (text.isascii() and text.isdigit()) or not 1 <= int(text) <= 100:
+        raise _fail(section, key, "нужно целое число от 1 до 100")
+    return int(text)
+
+
+def _quota(section: str, given: Mapping[str, str], presets: Mapping[str, Assignment]) -> QuotaFallback | None:
+    below, week = _percent(section, given, "quota_below"), _percent(section, given, "week_below")
+    switch = given.get("quota_switch_to")
+    if below is None and week is None and switch is None:
+        return None
+    if switch is None:
+        raise _fail(section, "quota_switch_to", "нужен вместе с quota_below или week_below")
+    if below is None and week is None:
+        raise _fail(section, "quota_below", "нужен он или week_below вместе с quota_switch_to")
     chosen = presets.get(switch)
     if chosen is None or chosen.provider != "codex":
         raise _fail(section, "quota_switch_to", "нужен вариант Codex этой же роли")
-    return QuotaFallback(int(below), chosen.model, chosen.effort)
+    return QuotaFallback(below, chosen.model, chosen.effort, week)
 
 
 def _role(key: str, number: int, given: Mapping[str, str]) -> Role:
@@ -201,12 +214,15 @@ def _role(key: str, number: int, given: Mapping[str, str]) -> Role:
         raise _fail(section, "lane", "только у роли, которую играет демон (есть preset.*)")
     if not ROLE_KEY.fullmatch(lane):
         raise _fail(section, "lane", "латинская строчная буква, затем буквы, цифры и _")
+    gate = given.get("gate", "").strip() or None
+    if "gate" in given and (gate is None or not presets):
+        raise _fail(section, "gate", "команда тестов, только у роли, которую играет демон (есть preset.*)")
     return Role(
         key=key, title=_need(section, given, "title"), number=number, presets=presets, default=default,
         quota=_quota(section, given, presets),
         deps_reached=given.get("deps_reached", "").strip() or None,
         needs_section=given.get("needs_section", "").strip() or None,
-        lane=lane,
+        lane=lane, gate=gate,
     )
 
 

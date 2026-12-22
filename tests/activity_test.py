@@ -95,6 +95,8 @@ def test_quota_probe_only_uses_five_hour_rejections(activity, runners, monkeypat
 
     assert quota.remaining_percent == remaining
     assert quota.below(20) == (window == "five_hour")
+    # A spent week is the weekly window's: the quota switch may watch it too.
+    assert quota.below(10, week=True) == (window == "seven_day")
 
 
 # Codex says when its limit lifts in local time: a bare time is on the day of the message.

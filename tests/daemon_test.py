@@ -11,6 +11,7 @@ into its task) runs beside them, and the boards of different projects run side b
 from __future__ import annotations
 
 import json
+import subprocess
 from datetime import datetime
 
 import pytest
@@ -34,7 +35,7 @@ def _ended_run(daemon, state, job, lock, strategy, log="run.jsonl", process=None
         role=job.role.key, place=job.task.place, task=job.task.key, label=job.task.label,
         fingerprint=strategy.fingerprint(job.task.key), provider=job.assignment.provider,
         model=job.assignment.model, effort=job.assignment.effort, pid=1, log=log, started=state.now(),
-        lane=job.role.lane,
+        lane=job.role.lane, number=job.task.number, session="session-1", gate=job.role.gate,
     )
     return daemon.Run(job.role, job.task, process or EndedProcess(), lock, record)
 
@@ -134,7 +135,7 @@ def test_a_raw_task_runs_under_its_file_name(project, daemon, runners, settings,
         calls.append(command)
         return type("Process", (), {"pid": 42})()
 
-    monkeypatch.setattr(daemon.subprocess, "Popen", popen)
+    monkeypatch.setattr(subprocess, "Popen", popen)
     run = daemon.launch(job, 0, board, strategy)
 
     command = calls[0]
@@ -543,9 +544,9 @@ def test_the_realizator_uses_codex_only_below_twenty_percent(
             windows["seven_day"] = {"utilization": seven_day}
         line = json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed",
                                                                           "unifiedWindows": windows}})
-        return daemon.subprocess.CompletedProcess(command, 0, line, "")
+        return subprocess.CompletedProcess(command, 0, line, "")
 
-    monkeypatch.setattr(daemon.subprocess, "run", claude)
+    monkeypatch.setattr(subprocess, "run", claude)
     board = project.board()
 
     job = daemon.runnable_job(board, project.strategy(board), {}, settings.assignments(board), {})
@@ -752,3 +753,63 @@ def test_a_task_that_names_its_model_waits_for_it_while_the_others_go_on(project
     assert _played(taken) == [("376-other.md", "codex gpt-6.2-astra/high")]
     assert (f"Дальше по очереди: 4-review/375-queue.md (ждёт сброса лимита до {daemon.reset_time(spent)}), "
             "4-review/376-other.md (пойдёт на Codex)") in lines
+
+
+@pytest.mark.parametrize(("seven_day", "expected", "note"), [
+    (0.95, "codex", "остаток недельного лимита Claude 5 % < 10 %"),
+    (0.85, "claude", None),
+])
+def test_the_realizator_goes_to_codex_when_little_is_left_of_the_week(
+    project, daemon, settings, runners, monkeypatch, seven_day, expected, note,
+):
+    project.write_ini(DEMO_INI.replace("quota_below = 20\n", "quota_below = 20\nweek_below = 10\n"))
+    project.task("3-code", "300-code.md", plan=True)
+    monkeypatch.setattr(runners, "check", _ready(runners))
+    line = json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "unifiedWindows": {
+        "five_hour": {"utilization": 0.3}, "seven_day": {"utilization": seven_day}}}})
+    monkeypatch.setattr(subprocess, "run", lambda command, **kwargs: subprocess.CompletedProcess(command, 0, line, ""))
+    board = project.board()
+
+    job = daemon.runnable_job(board, project.strategy(board), {}, settings.assignments(board), {})
+
+    assert (job.assignment.provider, job.note) == (expected, note)
+
+
+# A run that did some work and then ran out of Claude: the next run of the task, on Codex,
+# goes on with what is in the working tree instead of beginning anew.
+def test_the_next_run_goes_on_with_the_work_of_a_run_cut_short(project, daemon, state, settings, runners,
+                                                              monkeypatch):
+    project.task("2-plan", "206-a.md")
+    resets_at = int(daemon.time.time()) + 3600
+    monkeypatch.setattr(runners, "check", _ready(runners))
+    work = event(type="assistant", message={"content": [{"type": "tool_use", "name": "Edit", "input": {}}]})
+    launch, taken = _launches(daemon, state, log=lambda job: f"{work}\n{rate_limit('rejected', resets_at)}"
+                              if len(taken) == 1 else "")
+    monkeypatch.setattr(daemon, "launch", launch)
+    board = project.board()
+    strategy = project.strategy(board)
+    assignments = settings.assignments(board)
+
+    assert daemon.serve(board, strategy, assignments, interval=0, once=True) == 0
+    assert state.load_state(project.logs).cut == {"206": "claude"}
+    assert daemon.serve(board, strategy, assignments, interval=0, once=True) == 0
+
+    first, second = taken
+    assert (first.cut_by, second.cut_by, second.assignment.provider) == (None, "claude", "codex")
+    prompt = daemon.role_prompt(second.role, second.task, board.rules, second.task.key, second.cut_by)
+    assert "Прошлый прогон этой задачи (Claude) оборвался посреди работы" in prompt
+    assert "`git diff` по её файлам и продолжи, а не начинай заново." in prompt
+    # That run ended as usual: the task's next run begins as any other.
+    assert state.load_state(project.logs).cut == {}
+
+
+def test_a_run_cut_short_before_it_did_anything_leaves_no_note(project, daemon, state, settings, runners,
+                                                              monkeypatch):
+    project.task("2-plan", "206-a.md")
+    monkeypatch.setattr(runners, "check", _ready(runners))
+    launch, _ = _launches(daemon, state, log=lambda job: rate_limit("rejected", int(daemon.time.time()) + 3600))
+    monkeypatch.setattr(daemon, "launch", launch)
+    board = project.board()
+
+    assert daemon.serve(board, project.strategy(board), settings.assignments(board), interval=0, once=True) == 0
+    assert state.load_state(project.logs).cut == {}

@@ -229,3 +229,36 @@ def test_a_missing_board_key_is_named(project, settings, key):
 def test_a_project_without_settings_is_not_a_board(tmp_path, settings):
     with pytest.raises(settings.SettingsError, match="taskodel.ini"):
         settings.load_board(tmp_path)
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("quota_below = 20\n", "week_below = 0\n"),
+    ("quota_below = 20\n", "week_below = мало\n"),
+    ("quota_switch_to = codex\n", "week_below = 10\n"),
+    ("quota_below = 20\nquota_switch_to = codex\n", "week_below = 10\n"),
+])
+def test_the_weekly_threshold_goes_with_the_quota_switch(project, settings, old, new):
+    _broken(project, settings, old, new, r"\[role\.realizator\] (quota_|week_below)")
+
+
+def test_the_quota_switch_may_watch_the_weekly_window_alone(project, settings):
+    project.write_ini(DEMO_INI.replace("quota_below = 20\n", "week_below = 10\n"))
+
+    quota = project.board().role("realizator").quota
+
+    assert (quota.below_percent, quota.week_below, quota.model) == (None, 10, "gpt-6.2-sol")
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("title = спецификатор\n", "title = спецификатор\ngate = make test\n"),
+    ("title = ревьюер\n", "title = ревьюер\ngate =\n"),
+])
+def test_a_gate_is_a_command_of_a_role_the_daemon_plays(project, settings, old, new):
+    _broken(project, settings, old, new, r"\[role\.\w+\] gate")
+
+
+def test_a_gate_is_read_whole(project, settings):
+    project.write_ini(DEMO_INI.replace("title = ревьюер\n", "title = ревьюер\ngate = make test ARGS=-q; echo\n"))
+
+    assert project.board().role("reviewer").gate == "make test ARGS=-q; echo"
+    assert project.board().role("realizator").gate is None

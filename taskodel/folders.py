@@ -139,6 +139,18 @@ class Folders:
             return DONE
         return None
 
+    def move(self, number: int, place: str) -> None:
+        """Put task *number* into the folder of *place*, under its own file name."""
+        found = [path for stage in self.stages for path in self._folder(stage).glob(f"{number}-*.md")]
+        found += self._folder(DONE).glob(f"**/{number}-*.md")
+        path = next((path for path in found if path.is_file()), None)
+        if path is None:
+            raise FileNotFoundError(f"нет задачи {number}")
+        target = self._folder(place) / path.name
+        if target != path:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            path.rename(target)
+
     def has_section(self, task: Task, title: str) -> bool:
         return has_heading((self.project_dir / task.key).read_text(encoding="utf-8"), title)
 

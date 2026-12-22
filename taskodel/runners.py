@@ -71,9 +71,14 @@ class Accounts:
 
 @dataclass(frozen=True)
 class QuotaFallback:
-    below_percent: int
+    """The quota switch: the Codex preset a Claude role plays on when little is left of Claude's windows."""
+
+    #: Less than this per cent left of the five-hour window; ``None`` — that window is not watched.
+    below_percent: int | None
     model: str
     effort: str
+    #: Less than this per cent left of the weekly window; ``None`` — that window is not watched.
+    week_below: int | None = None
 
     @property
     def assignment(self) -> Assignment:
@@ -128,23 +133,38 @@ def codex_cli(executable: str) -> list[str]:
     ]
 
 
-def command(assignment: Assignment, executable: str, prompt: str, name: str) -> list[str]:
-    if assignment.provider == "codex":
-        return [
-            *codex_cli(executable), "exec", "--approve-for-me", "--json",
-            "--model", assignment.model, "-c", f"model_reasoning_effort={json.dumps(assignment.effort)}",
-            "-c", f"project_doc_max_bytes={CODEX_PROJECT_DOC_MAX_BYTES}",
-            prompt,
-        ]
+def _codex_exec(assignment: Assignment, executable: str) -> list[str]:
+    return [
+        *codex_cli(executable), "exec", "--approve-for-me", "--json",
+        "--model", assignment.model, "-c", f"model_reasoning_effort={json.dumps(assignment.effort)}",
+        "-c", f"project_doc_max_bytes={CODEX_PROJECT_DOC_MAX_BYTES}",
+    ]
+
+
+def _claude_print(assignment: Assignment, executable: str, prompt: str) -> list[str]:
     return [
         executable, "-p", prompt,
         "--model", assignment.model,
         "--effort", assignment.effort,
         "--permission-mode", "auto",
-        "--name", name,
         "--settings", json.dumps({"outputStyle": "default"}),
         "--output-format", "stream-json", "--verbose",
     ]
+
+
+def command(assignment: Assignment, executable: str, prompt: str, name: str, session: str | None = None) -> list[str]:
+    """A fresh agent's command; *session* — the id a Claude session gets, so that it can be gone on with."""
+    if assignment.provider == "codex":
+        return [*_codex_exec(assignment, executable), prompt]
+    named = ["--name", name] + (["--session-id", session] if session else [])
+    return _claude_print(assignment, executable, prompt) + named
+
+
+def resume_command(assignment: Assignment, executable: str, session: str, prompt: str) -> list[str]:
+    """The command that goes on with the agent's *session*: *prompt* is its next message."""
+    if assignment.provider == "codex":
+        return [*_codex_exec(assignment, executable), "resume", session, prompt]
+    return _claude_print(assignment, executable, prompt) + ["--resume", session]
 
 
 def secret(ref: SecretRef) -> str | None:
