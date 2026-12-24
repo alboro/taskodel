@@ -43,6 +43,21 @@ def folders():
 
 
 @pytest.fixture
+def properties():
+    return _module("properties")
+
+
+@pytest.fixture
+def old_lines():
+    return _module("old_lines")
+
+
+@pytest.fixture
+def migration():
+    return _module("migration")
+
+
+@pytest.fixture
 def queue():
     return _module("queue")
 

@@ -215,7 +215,8 @@ def test_an_unknown_section_is_named(project, settings):
     _broken(project, settings, "[folders]", "[folder]\nroot = x\n\n[folders]", r"\[folder\]")
 
 
-@pytest.mark.parametrize("key", ["done", "backlog", "root", "project", "interval", "once", "help", "Planner", "2nd"])
+@pytest.mark.parametrize("key", ["done", "backlog", "root", "project", "interval", "once", "write", "help", "Planner",
+                                 "2nd"])
 def test_a_role_key_is_a_plain_name_and_not_a_word_the_board_uses(project, settings, key):
     _broken(project, settings, "[role.reviewer]", f"[role.{key}]", rf"\[role\.{key}\]")
 

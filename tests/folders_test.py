@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 alboro <alboro@users.noreply.github.com>
 
-"""The folders strategy: a folder per role, the task's lines in its file."""
+"""The folders strategy: a folder per role, the task's properties in the header of its file.
+
+The tests that write a task with ``project.task`` tell of the bridge: a numbered file without a header
+is still read by its old lines.
+"""
 
 from __future__ import annotations
 
@@ -58,8 +62,8 @@ def test_the_lines_of_a_task_are_read_from_its_header(project):
     ("**Зависит от:** —", ()),
     ("**Зависит от:** нет. Рядом: [284](../0-backlog/284-x.md)", ()),
 ])
-def test_dependencies_are_the_numbers_before_any_explanation(folders, line, numbers):
-    assert folders.depends_on(f"# 1. T\n\n{line}\n") == numbers
+def test_dependencies_are_the_numbers_before_any_explanation(old_lines, line, numbers):
+    assert old_lines.depends_on(f"# 1. T\n\n{line}\n") == numbers
 
 
 def test_where_a_task_lies_is_a_stage_of_the_board(project):
@@ -153,3 +157,113 @@ def test_the_models_a_task_names_for_its_roles(project, line, named):
     [task] = project.strategy().tasks("reviewer")
 
     assert task.models == named
+
+
+def test_the_properties_of_a_task_are_read_from_its_header(project):
+    project.headed("3-code", "297-b.md", 'depends_on: [249, 257]\nwaits_for_owner: "этап 4 — разрешение на запись"\n'
+                   "priority: raised\nmodels: {reviewer: fable}")
+
+    [task] = project.strategy().tasks("realizator")
+
+    assert (task.key, task.label, task.number, task.place, task.name) == (
+        "docs/tasks/3-code/297-b.md", "297", 297, "3-code", "297-b.md",
+    )
+    assert task.depends_on == (249, 257)
+    assert task.owner_wait == "этап 4 — разрешение на запись"
+    assert task.raised is True
+    assert task.models == (("reviewer", "fable"),)
+    assert (task.fault, task.old_header) == (None, False)
+
+
+# The header alone: whatever the text of the task says, in whichever words, the queue does not hear it.
+def test_no_phrase_in_the_text_of_a_task_with_a_header_reaches_the_queue(project):
+    project.headed("3-code", "297-b.md", text="**Зависит от:** 249, 257.\n\n**Ждёт владельца:** ответа.\n\n"
+                   "**Приоритет:** вне порядка.\n\n**Модель:** ревьюер — fable.")
+
+    [task] = project.strategy().tasks("realizator")
+
+    assert (task.depends_on, task.owner_wait, task.raised, task.models) == ((), None, False, ())
+    assert (task.fault, task.old_header) == (None, False)
+
+
+def test_raised_tasks_of_the_header_go_before_the_others(project):
+    project.headed("4-review", "287-b.md")
+    project.headed("4-review", "290-c.md", "depends_on: []\npriority: raised")
+    (project.tasks / "4-review" / "label.md").write_text("Поменять подпись.\n", encoding="utf-8")
+
+    tasks = project.strategy().tasks("reviewer")
+
+    assert [(task.label, task.raised) for task in tasks] == [("label", False), ("290", True), ("287", False)]
+
+
+# A person puts a raw task straight into a role's folder and writes no header: it is taken as it is,
+# and its text is words, not properties.
+def test_a_raw_task_needs_no_header(project):
+    path = project.tasks / "4-review" / "label.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("Поменять подпись.\n\n**Приоритет:** вне порядка.\n", encoding="utf-8")
+
+    [task] = project.strategy().tasks("reviewer")
+
+    assert (task.label, task.number) == ("label", None)
+    assert (task.depends_on, task.owner_wait, task.raised, task.models) == ((), None, False, ())
+    assert (task.fault, task.old_header) == (None, False)
+
+
+def test_a_raw_task_may_have_a_header(project):
+    path = project.tasks / "4-review" / "label.md"
+    path.parent.mkdir(parents=True)
+    path.write_text('---\ndepends_on: [41]\nwaits_for_owner: "макет"\n---\nПоменять подпись.\n', encoding="utf-8")
+
+    [task] = project.strategy().tasks("reviewer")
+
+    assert (task.number, task.depends_on, task.owner_wait, task.fault) == (None, (41,), "макет", None)
+
+
+# A typo in a key must not turn into «no dependencies»: the task tells what is wrong and has no properties.
+@pytest.mark.parametrize(("name", "numbered"), [("290-a.md", True), ("label.md", False)])
+def test_a_slip_in_the_header_is_the_fault_of_the_task(project, name, numbered):
+    project.headed("4-review", name, 'depend_on: [249]\nwaits_for_owner: "ответ"', text="**Зависит от:** 249.")
+
+    [task] = project.strategy().tasks("reviewer")
+
+    assert task.fault == ("строка 2: неизвестный ключ «depend_on», есть: depends_on, waits_for_owner, priority, "
+                          "models")
+    assert (task.depends_on, task.owner_wait, task.raised, task.models, task.old_header) == ((), None, False, (), False)
+    assert (task.number is not None) is numbered
+
+
+# The bridge, while the boards are being moved: a numbered file without a header tells its
+# properties by the old lines, and says that it does.
+def test_a_numbered_task_without_a_header_is_read_by_its_old_lines(project):
+    project.task("3-code", "297-b.md", "**Зависит от:** 249, 257 (контракты).\n\n**Ждёт владельца:** этап 4 —\n"
+                 "разрешение на запись.\n\n**Приоритет:** вне порядка.\n\n**Модель:** ревьюер — fable (почему).")
+    project.task("3-code", "298-c.md")
+    project.headed("3-code", "299-d.md")
+
+    old, bare, new = project.strategy().tasks("realizator")
+
+    assert (old.depends_on, old.owner_wait, old.raised, old.models) == (
+        (249, 257), "этап 4 — разрешение на запись.", True, (("ревьюер", "fable"),),
+    )
+    assert (old.fault, old.old_header) == (None, True)
+    assert (bare.label, bare.depends_on, bare.old_header) == ("298", (), True)
+    assert (new.label, new.old_header) == ("299", False)
+
+
+def test_the_numbered_task_files_of_the_board_are_those_of_its_stages(project):
+    project.task("0-backlog", "150-a.md")
+    project.task("1-spec", "151-b.md")
+    project.headed("3-code", "152-c.md")
+    project.task("5-done", "153-d.md")
+    project.task("5-done", "epic-stress/154-e.md")
+    project.task("epic-ideas", "155-f.md")
+    project.task("3-code", "nested/156-g.md")
+    for name in ("label.md", "README.md", "157-notes.patch"):
+        (project.tasks / "3-code" / name).write_text("x", encoding="utf-8")
+
+    found = project.strategy().numbered_files()
+
+    assert [path.relative_to(project.tasks).as_posix() for path in found] == [
+        "0-backlog/150-a.md", "1-spec/151-b.md", "3-code/152-c.md", "5-done/153-d.md", "5-done/epic-stress/154-e.md",
+    ]

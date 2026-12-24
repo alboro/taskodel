@@ -26,7 +26,7 @@ def dependencies_reached(board: Board, strategy: Strategy, number: int, target: 
 
 
 def missing_dependencies(board: Board, strategy: Strategy, role: Role, task: Task) -> tuple[int, ...]:
-    """The tasks of «Зависит от» that are not yet where *role* needs them (``deps_reached``) to take *task*."""
+    """The tasks *task* depends on that are not yet where *role* needs them (``deps_reached``) to take it."""
     target = role.deps_reached
     if not target:
         return ()
@@ -35,10 +35,18 @@ def missing_dependencies(board: Board, strategy: Strategy, role: Role, task: Tas
 
 @dataclass(frozen=True)
 class NamedModels:
-    """What the «Модель» line of a task says: role key → preset, or why it cannot be played."""
+    """What a task says of its own models: role key → preset, or why it cannot be played."""
 
     presets: Mapping[str, str]
     problem: str | None = None
+
+
+def _named_role(board: Board, task: Task, named: str) -> Role | None:
+    """The role the daemon plays that *task* calls *named*: by its key; a task of the old kind by its title too."""
+    for role in board.roles:
+        if role.runs and named.lower() in ((role.key, role.title.lower()) if task.old_header else (role.key,)):
+            return role
+    return None
 
 
 def models_of(board: Board, task: Task) -> NamedModels:
@@ -47,10 +55,10 @@ def models_of(board: Board, task: Task) -> NamedModels:
     for named, preset in task.models:
         if not preset:
             return NamedModels({}, f"нужно «<роль> — <пресет>», а не «{named}»")
-        role = next((role for role in board.roles if role.runs and named.lower() in (role.key, role.title.lower())), None)
+        role = _named_role(board, task, named)
         if role is None:
-            titles = ", ".join(role.title for role in board.roles if role.runs)
-            return NamedModels({}, f"нет роли «{named}», есть: {titles}")
+            known = ", ".join(role.title if task.old_header else role.key for role in board.roles if role.runs)
+            return NamedModels({}, f"нет роли «{named}», есть: {known}")
         if preset not in role.presets:
             return NamedModels({}, f"у роли «{role.title}» нет пресета «{preset}», есть: {', '.join(role.presets)}")
         if role.key in presets:
@@ -73,6 +81,8 @@ def named_models(board: Board, strategy: Strategy) -> list[tuple[Role, Task, Nam
 def takeable(board: Board, strategy: Strategy, role: Role, stuck: Mapping[str, str]) -> Iterator[Task]:
     """The tasks of *role* it may take now, in the order it takes them."""
     for task in strategy.tasks(role.key):
+        if task.fault is not None:
+            continue  # never by a guess at what its properties meant: ``status`` tells what is wrong
         if task.owner_wait is not None:
             continue
         fingerprint = strategy.fingerprint(task.key)
@@ -115,8 +125,18 @@ def blocked(board: Board, strategy: Strategy) -> list[tuple[Role, Task, tuple[in
     ]
 
 
+def faulty(board: Board, strategy: Strategy) -> list[tuple[Role, Task]]:
+    """The tasks of every role that nobody takes for a slip in the way they tell their properties."""
+    return [(role, task) for role in board.roles for task in strategy.tasks(role.key) if task.fault is not None]
+
+
+def old_headers(board: Board, strategy: Strategy) -> list[tuple[Role, Task]]:
+    """The tasks of every role that still tell their properties the old way: those left to move."""
+    return [(role, task) for role in board.roles for task in strategy.tasks(role.key) if task.old_header]
+
+
 def waiting_for_owner(board: Board, strategy: Strategy) -> list[tuple[Role, Task]]:
-    """The tasks of every role with «Ждёт владельца»: a waiting task stays in its own place,
+    """The tasks of every role that wait for the owner: a waiting task stays in its own place,
     so the owner is shown them role by role, a raw task first, then by number."""
     return [
         (role, task)

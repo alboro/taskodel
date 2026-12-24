@@ -292,3 +292,67 @@ def test_a_board_whose_tasks_name_no_model_says_nothing_of_it(project, settings,
     project.task("4-review", "287-a.md", "**Зависит от:** —")
 
     assert not any(line.startswith("Своя модель") for line in _lines(project, settings, status))
+
+
+# A typo in a key must not pass in silence: nobody takes the task, and status tells the file, the line
+# and what is wrong.
+def test_status_names_the_file_and_the_line_of_a_slip_in_a_header(project, settings, status):
+    project.headed("4-review", "287-a.md", "depend_on: [100]")
+    project.headed("1-spec", "290-b.md", 'depends_on: []\nwaits_for_owner: ответ', plan=True)
+    project.headed("4-review", "288-c.md")
+
+    lines = _lines(project, settings, status)
+
+    at = lines.index("Ошибка в шапке, задачу не берут: 2")
+    assert lines[at + 1].startswith("  1-spec/290-b.md — строка 3: waits_for_owner — ")
+    assert lines[at + 2] == ("  4-review/287-a.md — строка 2: неизвестный ключ «depend_on», есть: depends_on, "
+                             "waits_for_owner, priority, models")
+    assert "Дальше по очереди: 4-review/288-c.md (раннер недоступен)" in lines
+    assert "Ждут владельца: нет" in lines
+
+
+def test_a_board_whose_headers_are_right_says_nothing_of_slips_or_old_headers(project, settings, status):
+    project.headed("4-review", "287-a.md", 'depends_on: []\nwaits_for_owner: "выкат"')
+    project.headed("3-code", "300-b.md", "depends_on: [287]\npriority: raised", plan=True)
+    (project.tasks / "4-review" / "label.md").write_text("Поменять подпись.\n", encoding="utf-8")
+
+    lines = _lines(project, settings, status)
+
+    assert not any(line.startswith(("Ошибка в шапке", "Старая шапка")) for line in lines)
+    assert "Дальше по очереди: 4-review/label.md (раннер недоступен)" in lines
+    at = lines.index("Заблокированы другими задачами: 1")
+    assert lines[at + 1] == "  3-code/300-b.md — реализатор ждёт закрытия: 287 (ревьюер)"
+    assert lines[at + 2:at + 4] == ["Ждут владельца: 1", "  4-review/287-a.md — выкат"]
+
+
+# The bridge: a numbered file without a header is still read by its old lines, and status says which
+# files are left to move.
+def test_status_names_the_tasks_that_still_have_the_old_header(project, settings, status):
+    project.task("1-spec", "290-a.md", "**Зависит от:** 255.\n\n**Ждёт владельца:** ответ.")
+    project.task("3-code", "300-b.md", plan=True)
+    project.task("3-code", "297-c.md", "**Зависит от:** 290.", plan=True)
+    project.headed("3-code", "301-d.md", plan=True)
+    project.task("0-backlog", "150-e.md", "**Зависит от:** —")
+
+    lines = _lines(project, settings, status)
+
+    at = lines.index(f"Старая шапка: 3 (перенос — {status.board_command('migrate')})")
+    assert lines[at + 1:at + 3] == ["  1-spec: 290", "  3-code: 297, 300"]
+    assert not lines[at + 3].startswith("  ")
+    # Read as before: the old lines still hold the tasks back.
+    assert "Дальше по очереди: 3-code/300-b.md (раннер недоступен), 3-code/301-d.md (раннер недоступен)" in lines
+    assert "  3-code/297-c.md — реализатор ждёт закрытия: 290 (спецификатор)" in lines
+    assert "  1-spec/290-a.md — ответ." in lines
+
+
+def test_status_names_a_header_whose_model_cannot_be_played(project, settings, status):
+    project.write_ini(FABLE_INI)
+    project.headed("1-spec", "290-a.md", "depends_on: []\nmodels: {reviewer: fabel}")
+    project.headed("4-review", "375-b.md", "depends_on: []\nmodels: {reviewer: fable}")
+
+    lines = _lines(project, settings, status)
+
+    at = lines.index("Своя модель у задач: 2")
+    assert lines[at + 1] == ("  1-spec/290-a.md — ОШИБКА в models, задачу не берут: "
+                             "у роли «ревьюер» нет пресета «fabel», есть: opus, fable, codex")
+    assert lines[at + 2] == "  4-review/375-b.md — ревьюер: fable (claude claude-fable-5-2/high)"

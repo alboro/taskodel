@@ -23,7 +23,7 @@ ROLE_KEYS = (
     "quota_switch_to", "gate",
 )
 #: Words a role key may not be: the places of the board and the options of ``bin/taskodel``.
-RESERVED_ROLE_KEYS = ("backlog", "done", "root", "project", "interval", "once", "help")
+RESERVED_ROLE_KEYS = ("backlog", "done", "root", "project", "interval", "once", "write", "help")
 PROJECT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 ROLE_KEY = re.compile(r"[a-z][a-z0-9_]*")
 ROLE_SECTION = "role."

@@ -43,9 +43,15 @@ class Task:
     owner_wait: str | None = None
     raised: bool = False
     depends_on: tuple[int, ...] = ()
-    #: Who a person wants to play the task: the role as the task names it → the preset's name, unchecked
-    #: (``queue.named_models`` checks them); a piece that is no such pair has an empty preset.
+    #: Who a person wants to play the task: the role's key → the preset's name, unchecked
+    #: (``queue.named_models`` checks them).
     models: tuple[tuple[str, str], ...] = ()
+    #: What is wrong with the way the task tells its properties (``folders``: a slip in its header, with
+    #: the line): nobody takes such a task, and ``status`` names it; ``None`` — nothing.
+    fault: str | None = None
+    #: The task tells its properties the old way (``folders``: by lines under its title, not by a header).
+    #: Only then may ``models`` name a role by its title, and a piece that is no pair has an empty preset.
+    old_header: bool = False
 
 
 class Strategy(typing.Protocol):

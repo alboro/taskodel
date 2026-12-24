@@ -12,7 +12,7 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from . import activity, gate, queue, runners
+from . import activity, board_command, gate, queue, runners
 from .daemon import in_flight
 from .limits import active_limits, break_words, reset_time
 from .locks import DAEMON_LOCK, held_lanes, is_held
@@ -20,7 +20,7 @@ from .settings import BACKLOG, DONE, Board, Role
 from .state import RunRecord, load_state
 from .strategy import Strategy, Task
 
-#: How much of a task's «Ждёт владельца» ``status`` shows.
+#: How much of what a task waits for from the owner ``status`` shows.
 OWNER_WAIT_SHOWN = 90
 #: How many tasks «Дальше по очереди» names.
 QUEUE_SHOWN = 3
@@ -172,11 +172,25 @@ def _blocked_line(board: Board, strategy: Strategy, role: Role, task: Task, miss
 def _named_model_line(board: Board, task: Task, named: queue.NamedModels) -> str:
     """The presets a task names for its roles, with what they stand for, or why nobody takes the task."""
     if named.problem:
-        told = f"ОШИБКА в строке «Модель», задачу не берут: {named.problem}"
+        where = "строке «Модель»" if task.old_header else "models"
+        told = f"ОШИБКА в {where}, задачу не берут: {named.problem}"
     else:
         told = ", ".join(f"{board.role(key).title}: {preset} ({board.role(key).presets[preset].label})"
                          for key, preset in named.presets.items())
     return f"  {task.place}/{task.name} — {told}"
+
+
+def _slips_and_old_headers(board: Board, strategy: Strategy) -> list[str]:
+    """The tasks nobody takes for a slip in their header, and the tasks that have no header yet, place by place."""
+    lines = []
+    if faulty := queue.faulty(board, strategy):
+        lines.append(f"Ошибка в шапке, задачу не берут: {len(faulty)}")
+        lines.extend(f"  {task.place}/{task.name} — {task.fault}" for _, task in faulty)
+    if old := queue.old_headers(board, strategy):
+        lines.append(f"Старая шапка: {len(old)} (перенос — {board_command('migrate')})")
+        for place in dict.fromkeys(task.place for _, task in old):
+            lines.append(f"  {place}: {', '.join(task.label for _, task in old if task.place == place)}")
+    return lines
 
 
 def painted(lines: list[str]) -> list[str]:
@@ -286,6 +300,7 @@ def status_lines(
             f"{label} ({runners.NAMES.get(provider, provider)})" for label, provider in state.cut.items()))
 
     lines.append(_what_comes_next(board, strategy, assignments, state.stuck, running, limits, ready))
+    lines.extend(_slips_and_old_headers(board, strategy))
     if own := queue.named_models(board, strategy):
         lines.append(f"Своя модель у задач: {len(own)}")
         lines.extend(_named_model_line(board, task, named) for _, task, named in own)

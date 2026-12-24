@@ -3,9 +3,8 @@
 
 """The folders strategy: a folder for each stage of the board, a file for each task.
 
-A task is ``<number>-<name>.md``, or a raw ``<name>.md`` a person put straight into a
-role's folder. Its lines — «Зависит от», «Ждёт владельца», «Приоритет», «Модель» — stand
-between its title and its first ``## `` section.
+A task is ``<number>-<name>.md``, or a raw ``<name>.md`` a person put straight into a role's folder.
+Its properties stand in the header its file begins with (``properties.py``); a raw task may have none.
 """
 
 from __future__ import annotations
@@ -13,8 +12,11 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
+from . import old_lines, properties
+from .properties import Properties
 from .settings import SETTINGS_FILE, SettingsError
 from .strategy import BACKLOG, DONE, Task, has_heading
 
@@ -22,50 +24,37 @@ KEYS = ("root", "backlog", "done")
 TASK_FILE = re.compile(r"^(\d+)-.+\.md$")
 #: A raw task without a number: whoever moves it on gives it one.
 RAW_TASK_FILE = re.compile(r"^[^.\d].*\.md$")
-DEPENDS_ON = re.compile(r"^\*\*Зависит от:\*\*(.*)$", re.M)
-#: The «Ждёт владельца» line: its paragraph, up to the blank line after it.
-OWNER_WAIT = re.compile(r"^\*\*Ждёт владельца:\*\*(.*?)(?:\n[ \t]*\n|\Z)", re.M | re.S)
-RAISED = "**Приоритет:**"
-#: The «Модель» line: its paragraph, up to the blank line after it.
-MODELS = re.compile(r"^\*\*Модел[ьи]:\*\*(.*?)(?:\n[ \t]*\n|\Z)", re.M | re.S)
-REMARK = re.compile(r"\([^)]*(?:\)|\Z)")
-#: «ревьюер — fable»; a hyphen parts the two only between spaces: a preset's name may have one.
-ROLE_AND_PRESET = re.compile(r"(.+?)(?:\s*[—–:]\s*|\s+-\s+)(\S+)")
 
 
 def is_task_file(name: str) -> bool:
     return bool(TASK_FILE.match(name) or (RAW_TASK_FILE.match(name) and name != "README.md"))
 
 
-def _header(text: str) -> str:
-    """The lines between the title and the first section."""
-    return text.split("\n## ", 1)[0]
+@dataclass(frozen=True)
+class Told:
+    """What a task file tells of its task, and how."""
+
+    properties: Properties
+    #: The slip in its header, with the line; then the file has no properties.
+    fault: str | None = None
+    #: It has no header and tells its properties by the old lines.
+    old_header: bool = False
 
 
-def depends_on(text: str) -> tuple[int, ...]:
-    """The task numbers of «Зависит от»: the numbers before any explanation."""
-    found = DEPENDS_ON.search(_header(text))
-    if not found:
-        return ()
-    numbers = re.split(r"[(.\[]", found.group(1), maxsplit=1)[0]
-    return tuple(int(n) for n in re.findall(r"\d+", numbers))
+def told(text: str, numbered: bool) -> Told:
+    """The properties of the task file *text*: those of its header, and of nothing but its header.
 
-
-def owner_wait(header: str) -> str | None:
-    """The text of the «Ждёт владельца» line, on one line; ``None`` without the line."""
-    found = OWNER_WAIT.search(header)
-    return " ".join(found.group(1).split()) if found else None
-
-
-def models(header: str) -> tuple[tuple[str, str], ...]:
-    """The pairs «role — preset» of «Модель», remarks in brackets apart; a piece that is no pair keeps its text."""
-    named = []
-    for text in MODELS.findall(header):
-        for piece in re.split("[,;]", " ".join(REMARK.sub(" ", text).split())):
-            piece = piece.strip().rstrip(".").rstrip()
-            pair = ROLE_AND_PRESET.fullmatch(piece)
-            named.append((pair.group(1), pair.group(2)) if pair else (piece, ""))
-    return tuple(named)
+    The bridge, while the boards are moved: a numbered file without a header is read by its old
+    lines. A raw file without a header has no properties.
+    """
+    if properties.has_header(text):
+        try:
+            return Told(properties.parse(text))
+        except properties.HeaderError as error:
+            return Told(Properties(), fault=str(error))
+    if numbered:
+        return Told(old_lines.read(text), old_header=True)
+    return Told(Properties())
 
 
 def _sort_key(task: Task) -> tuple[bool, bool, int, str]:
@@ -107,19 +96,20 @@ class Folders:
         return path.relative_to(self.project_dir).as_posix()
 
     def _task(self, stage: str, path: Path) -> Task:
-        text = path.read_text(encoding="utf-8")
-        header = _header(text)
         numbered = TASK_FILE.match(path.name)
+        read = told(path.read_text(encoding="utf-8"), bool(numbered))
         return Task(
             key=self._key(path),
             label=numbered.group(1) if numbered else path.stem,
             number=int(numbered.group(1)) if numbered else None,
             place=self._folder(stage).name,
             name=path.name,
-            owner_wait=owner_wait(header),
-            raised=RAISED in header,
-            depends_on=depends_on(header),
-            models=models(header),
+            owner_wait=read.properties.waits_for_owner,
+            raised=read.properties.raised,
+            depends_on=read.properties.depends_on,
+            models=read.properties.models,
+            fault=read.fault,
+            old_header=read.old_header,
         )
 
     def tasks(self, role: str) -> list[Task]:
@@ -128,6 +118,15 @@ class Folders:
             return []
         found = [self._task(role, path) for path in folder.iterdir() if path.is_file() and is_task_file(path.name)]
         return sorted(found, key=_sort_key)
+
+    def numbered_files(self) -> list[Path]:
+        """The numbered task files of the board, stage by stage; those in the subfolders of ``done`` too."""
+        found: list[Path] = []
+        for stage in self.stages:
+            pattern = "**/*.md" if stage == DONE else "*.md"
+            found += sorted(path for path in self._folder(stage).glob(pattern)
+                            if path.is_file() and TASK_FILE.match(path.name))
+        return list(dict.fromkeys(found))
 
     def where(self, number: int) -> str | None:
         """The stage a task lies in; ``done`` also counts the subfolders of its folder (the epics)."""

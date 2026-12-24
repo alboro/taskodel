@@ -179,3 +179,102 @@ def test_a_line_that_cannot_be_played_stops_the_task_and_says_why(project, queue
     assert [task.number for task in queue.takeable(board, strategy, board.role("reviewer"), {})] == [376]
     [(role, task, told)] = queue.named_models(board, strategy)
     assert (role.key, task.number, told.problem) == ("reviewer", 375, problem)
+
+
+def test_a_task_whose_header_says_it_waits_for_the_owner_is_skipped(project, queue):
+    project.headed("4-review", "279-a.md", 'depends_on: []\nwaits_for_owner: "выкат"')
+    project.headed("4-review", "287-b.md")
+    board = project.board()
+
+    assert _next(project, queue, "reviewer").number == 287
+    assert [(role.key, task.number) for role, task in queue.waiting_for_owner(board, project.strategy(board))] == [
+        ("reviewer", 279),
+    ]
+
+
+def test_the_dependencies_of_the_header_hold_a_task_back(project, queue):
+    project.headed("3-code", "300-a.md", "depends_on: [249, 257]", plan=True)
+    project.headed("5-done", "249-x.md")
+    dependency = project.headed("4-review", "257-y.md")
+    board = project.board()
+
+    assert _next(project, queue, "realizator") is None
+    assert [(task.number, missing) for _, task, missing in queue.blocked(board, project.strategy(board))] == [
+        (300, (257,)),
+    ]
+
+    dependency.rename(project.tasks / "5-done" / "257-y.md")
+    assert _next(project, queue, "realizator").number == 300
+
+
+# A typo in a key must not turn into «no dependencies»: nobody takes the task until its header is right.
+def test_a_task_with_a_slip_in_its_header_is_not_taken(project, queue):
+    project.headed("4-review", "375-a.md", "depend_on: [999]")
+    project.headed("4-review", "376-b.md")
+    project.headed("1-spec", "290-c.md", "depends_on: []\npriority: high")
+    board = project.board()
+    strategy = project.strategy(board)
+
+    assert [task.number for task in queue.takeable(board, strategy, board.role("reviewer"), {})] == [376]
+    assert [(role.key, task.number, task.fault) for role, task in queue.faulty(board, strategy)] == [
+        ("specifier", 290, "строка 3: priority — только raised; обычная задача — без ключа"),
+        ("reviewer", 375, "строка 2: неизвестный ключ «depend_on», есть: depends_on, waits_for_owner, priority, "
+                          "models"),
+    ]
+    assert queue.blocked(board, strategy) == [] and queue.waiting_for_owner(board, strategy) == []
+
+
+def test_the_header_names_the_preset_by_the_key_of_the_role(project, queue, settings):
+    project.write_ini(FABLE_INI)
+    project.headed("4-review", "375-a.md", "depends_on: []\nmodels: {reviewer: fable}")
+    board = project.board()
+    [task] = project.strategy(board).tasks("reviewer")
+
+    chosen = queue.assignment(board, board.role("reviewer"), task, settings.assignments(board)["reviewer"])
+
+    assert chosen.label == "claude claude-fable-5-2/high"
+    assert chosen.standby is None and chosen.quota_fallback is None
+    assert queue.models_of(board, task) == queue.NamedModels({"reviewer": "fable"})
+
+
+@pytest.mark.parametrize(("models", "problem"), [
+    ("{reviewer: fabel}", "у роли «ревьюер» нет пресета «fabel», есть: opus, fable, codex"),
+    ("{reviwer: fable}", "нет роли «reviwer», есть: planner, realizator, reviewer"),
+    ("{specifier: fable}", "нет роли «specifier», есть: planner, realizator, reviewer"),
+])
+def test_a_header_whose_models_cannot_be_played_stops_the_task_and_says_why(project, queue, models, problem):
+    project.write_ini(FABLE_INI)
+    project.headed("4-review", "375-a.md", f"depends_on: []\nmodels: {models}")
+    project.headed("4-review", "376-b.md")
+    board = project.board()
+    strategy = project.strategy(board)
+
+    assert [task.number for task in queue.takeable(board, strategy, board.role("reviewer"), {})] == [376]
+    [(role, task, told)] = queue.named_models(board, strategy)
+    assert (role.key, task.number, told.problem) == ("reviewer", 375, problem)
+
+
+# A role's key does not change; its title is the project's word and may. A header knows the key only,
+# an old line (the bridge) knows the title too.
+def test_a_role_is_named_by_its_title_only_in_an_old_line(project, queue):
+    project.write_ini(FABLE_INI.replace("title = ревьюер", "title = critic"))
+    project.headed("4-review", "375-a.md", "depends_on: []\nmodels: {critic: fable}")
+    project.task("4-review", "376-b.md", "**Модель:** critic — fable.")
+    board = project.board()
+    new, old = project.strategy(board).tasks("reviewer")
+
+    assert queue.models_of(board, new).problem == "нет роли «critic», есть: planner, realizator, reviewer"
+    assert queue.models_of(board, old) == queue.NamedModels({"reviewer": "fable"})
+
+
+def test_the_tasks_that_still_tell_their_properties_the_old_way(project, queue):
+    project.task("1-spec", "290-a.md", "**Зависит от:** 255.")
+    project.task("3-code", "300-b.md")
+    project.headed("3-code", "297-c.md")
+    project.task("0-backlog", "150-d.md", "**Зависит от:** —")
+    (project.tasks / "3-code" / "label.md").write_text("Поменять подпись.\n", encoding="utf-8")
+    board = project.board()
+
+    old = queue.old_headers(board, project.strategy(board))
+
+    assert [(role.key, task.number) for role, task in old] == [("specifier", 290), ("realizator", 300)]

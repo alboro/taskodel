@@ -11,6 +11,7 @@
     taskodel run           in the foreground, until Ctrl-C (``--once``: one task, wait for its run)
     taskodel pin           store the Claude account's token in the keychain
     taskodel codex-login   sign in to the board's own Codex profile
+    taskodel migrate       show how the task files get the properties header for their old lines (``--write``: do it)
 
 A role the daemon plays has an option of its own, named after the role (``--planner=codex``):
 the preset to play it with this time. A project's commands (its Makefile, say) call this one.
@@ -23,11 +24,11 @@ import os
 import sys
 from pathlib import Path
 
-from . import check, daemon, launchd, runners, settings, status
+from . import check, daemon, launchd, migration, runners, settings, status
 from .settings import Role, SettingsError
 from .strategy import load_strategy
 
-COMMANDS = ("run", "status", "check", "init", "start", "stop", "pin", "codex-login")
+COMMANDS = ("run", "status", "check", "init", "start", "stop", "pin", "codex-login", "migrate")
 DEFAULT_COMMAND = "run"
 DEFAULT_INTERVAL = 60
 HELP = ("-h", "--help")
@@ -55,6 +56,7 @@ def _parser(roles: tuple[Role, ...], commands: tuple[str, ...]) -> argparse.Argu
     parser.add_argument("--project", help="the project's folder; the current folder without it")
     parser.add_argument("--interval", type=int, default=DEFAULT_INTERVAL, help="run: seconds between looks at the board")
     parser.add_argument("--once", action="store_true", help="run: take one task, wait for its run, stop")
+    parser.add_argument("--write", action="store_true", help="migrate: rewrite the task files, not only show how")
     for role in roles:
         parser.add_argument(
             f"--{role.key}", dest=_option(role), metavar="PRESET", default=os.environ.get(role.key) or None,
@@ -98,6 +100,8 @@ def main(argv: list[str] | None = None) -> int:
             lines = status.painted(lines)
         print("\n".join(lines))
         return 0
+    if args.command == "migrate":
+        return migration.report(board, strategy, args.write)
     if args.command == "check":
         return check.report(check.problems(board, strategy))
     if args.command == "init":

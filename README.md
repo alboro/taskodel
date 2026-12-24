@@ -15,10 +15,10 @@ The code was written by agents under the owner's direction: honest vibe code. It
 to stay plain and readable from the outside: Python's standard library, no
 dependencies, modules under four hundred lines.
 
-**Language.** For now Taskodel speaks Russian: the short prompt it gives an agent, the
-task lines it reads (`**Зависит от:**`, `**Ждёт владельца:**`, `**Приоритет:**`, `**Модель:**`) and the
-output of its commands. The example rules in `examples/rules.md` are in Russian to
-match.
+**Language.** For now Taskodel speaks Russian: the short prompt it gives an agent and
+the output of its commands. What it reads from a task is no phrase of any language: the
+four English keys of the task's header (see «The folders strategy»). The example rules in
+`examples/rules.md` are in Russian to match.
 
 ## Requirements
 
@@ -91,6 +91,7 @@ current folder; without a command, it is `run`.
 | `run` | the daemon in this terminal, until Ctrl-C; `--once`: one task, wait for its run (the gate's stages too); `--interval N`: seconds between looks at the board (60) |
 | `pin` | store the Claude token in the keychain |
 | `codex-login` | sign in to ChatGPT in the board's Codex profile |
+| `migrate` | show how the board's task files get the properties header in place of their four old lines; `--write` rewrites them (see «Moving a board to the header» below) |
 
 Each role the daemon runs has an option named after its key: `--planner=codex` is the
 preset to play the role with this time. A role a person plays has no option. The option
@@ -130,12 +131,12 @@ look like a reference is an error, and the message does not repeat the value.
 Roles go in the order of the file: a role's place is its number. A role key is a
 lowercase Latin letter followed by letters, digits and `_`; the board's words
 (`backlog`, `done`, `root`) and the command's options (`project`, `interval`, `once`,
-`help`) are not allowed.
+`write`, `help`) are not allowed.
 
 | Key | Meaning | Required |
 |---|---|---|
 | `title` | the role's name: what the daemon calls the role to the agent; with the role's number it makes the heading of the role's section in the rules, such as «2. Планировщик» | yes |
-| `deps_reached` | where the tasks named in «Зависит от» (depends on) must already be for the role to take a task: a role key (that role or a later one) or `done`; no key, no dependency check | no |
+| `deps_reached` | where the tasks a task names in `depends_on` must already be for the role to take it: a role key (that role or a later one) or `done`; no key, no dependency check | no |
 | `needs_section` | the section without which the role does not take a task: its heading without `## ` (`Технический план` stands for the section `## Технический план`) | no |
 | `lane` | the role's lane: the roles of one lane run one at a time, the lanes side by side (see «Lanes» below). A lowercase Latin letter followed by letters, digits and `_`; only for a role the daemon plays | no, the common lane `main` |
 | `default` | the default preset; present exactly when there are presets | if there are `preset.*` keys |
@@ -180,36 +181,80 @@ without a number that a person put straight into a role's folder: it is taken fi
 and whoever moves it on gives it a number. `README.md` and files other than `.md` are
 not tasks.
 
-A task's lines are read between its title and its first `## ` section:
+A task file begins with its properties: a header between two `---` lines, the first of
+them the very first line of the file. Under the header come the title and the text of
+the task:
 
 ```
+---
+depends_on: [7, 9]
+waits_for_owner: "what exactly"
+priority: raised
+models: {reviewer: fable}
+---
 # 12. What should come out
-
-**Зависит от:** 7, 9 (a note after the numbers).
-
-**Ждёт владельца:** what exactly.
-
-**Приоритет:** out of turn, in the owner's words.
-
-**Модель:** ревьюер — fable (why).
 ```
 
-- «Зависит от» (depends on): the numbers up to the first bracket or full stop; `—` means
-  no dependencies.
-- «Ждёт владельца» (waits for the owner): the paragraph up to a blank line. While the
-  line is there, the queue does not take the task; `status` lists such tasks apart.
-- «Приоритет» (priority): the task is raised and taken before the others.
-- «Модель» (model): the presets that play this task instead of the roles' defaults, as
-  `<role> — <preset>` pairs with commas between them; a role is called by its `title` or its key,
-  a preset by its name in `taskodel.ini`, never by a model, so a new version of the model is
-  one edit there. A remark goes in brackets. See «A task's own model» below.
-- A `## <heading>` section, for `needs_section`: the heading is followed by a space or
-  the end of the line.
+| Key | Value | Meaning |
+|---|---|---|
+| `depends_on` | task numbers in square brackets, commas between them; `[]` for none | the tasks this one depends on (see `deps_reached`). Always there |
+| `waits_for_owner` | one line in double quotes; inside them a quote is `\"` and a backslash `\\` | what the task waits for from the owner. While the key is there, the queue does not take the task; `status` lists such tasks apart. No key: it does not wait |
+| `priority` | `raised` | the task is raised and taken before the others. No key: an ordinary task |
+| `models` | pairs `<role key>: <preset>` in braces, commas between them | the presets that play this task instead of the roles' defaults. A role is called by its key in `taskodel.ini` (`reviewer`), never by its title; a preset by its name there, never by a model, so a new version of the model is one edit there. See «A task's own model» below. No key: the roles' own presets |
 
-A role takes the first task in order that does not wait for the owner, is not skipped
-(see below), has the section it needs, and whose dependencies have reached
-`deps_reached`. The order: raw, raised, then the rest by number. Between roles, the one
-standing later on the board goes first.
+The header holds data only. Why the task depends on another, the owner's words about
+its priority or its model, the details of what it waits for stand in the text of the
+task; where exactly is for the project's rules to say. Taskodel reads the header and
+nothing else: no phrase in the text of a task reaches the queue.
+
+The header is read strictly: these four keys, each on a line of its own as
+`key: value`, and these forms of their values. They are a small part of YAML, read
+without a YAML library. An unknown key (a typo: `depend_on`), another form of a value, a
+header without `depends_on` or one that is not closed stops the task: nobody takes it,
+and `status` names the file, the line and what is wrong («Ошибка в шапке, задачу не
+берут»). A slip never passes for «no dependencies».
+
+A raw task may have no header: it is taken as it is and has no properties. With a
+header it is read like any other task.
+
+A `## <heading>` section, for `needs_section`: the heading is followed by a space or the
+end of the line.
+
+A role takes the first task in order that has no slip in its header, does not wait for
+the owner, is not skipped (see below), has the section it needs, and whose dependencies
+have reached `deps_reached`. The order: raw, raised, then the rest by number. Between
+roles, the one standing later on the board goes first.
+
+### Moving a board to the header
+
+Before the header, a task told the same four things by lines under its title, in
+Russian: «Зависит от», «Ждёт владельца», «Приоритет», «Модель», the data and the words
+about it in one line. `migrate` rewrites the numbered task files of a board: those of
+the backlog, of each role's folder, of the finished tasks and their subfolders.
+
+- Without `--write` it only shows, file by file, the lines it would take out (`-`) and
+  put in (`+`), and names the files it does not understand. With `--write` it rewrites
+  the files.
+- The data goes into the header exactly as the queue read it, so the board is read
+  after the move as before it. A task without the old lines gets `depends_on: []`.
+- The words beside the data stay in the task, where the line stood: the explanation
+  after the numbers of «Зависит от» as «О зависимостях: …», the words of «Приоритет» as
+  «О приоритете: …», the remarks of «Модель» as «О модели: …». A line that held nothing
+  but data goes. The whole of «Ждёт владельца» becomes the value of `waits_for_owner`.
+- A file it cannot move without a guess is left as it is and named with the reason: a
+  role in «Модель» that the settings do not know, the same line twice, lines stuck
+  together in one paragraph. The command then ends with an error.
+- A second run changes nothing. A raw task and a file outside the board's folders are
+  not touched. A board with a strategy of its own is not moved: its strategy reads its
+  tasks.
+- Stop the daemon first and let its runs end. The move changes the task files, and a
+  changed file is how the daemon learns that a run moved its task on and that a skipped
+  task may be tried again.
+
+While a board is being moved, a numbered task file that has no header yet is still read
+by its old lines (a role in «Модель» by its title or its key), and `status` lists such
+tasks under «Старая шапка». This bridge is temporary: it goes once the boards are
+moved.
 
 ## A project's own strategy
 
@@ -238,8 +283,11 @@ are checked:
 `Task` has the fields `key` (the task's key where it lies now: for folders, the file's
 path), `label` (the number, or the name of a raw task), `number` (or `None`), `place`
 (where it lies: for `status` and for the name of a run's log), `name` (how `status`
-calls the task), `owner_wait`, `raised`, `depends_on`, `models` (pairs of a role and a
-preset as the task names them; Taskodel checks them).
+calls the task), `owner_wait`, `raised`, `depends_on`, `models` (pairs of a role key and
+a preset as the task names them; Taskodel checks them), `fault` (what is wrong with the
+way the task tells its properties: nobody takes such a task, and `status` names it with
+these words) and `old_header` (the task tells them the old way; the bridge of the
+folders strategy).
 
 An optional sixth answer, `prepare` (called as `prepare()`), makes the place where the
 strategy keeps its tasks and returns a list of what it made; `init` calls it. Without
@@ -310,14 +358,15 @@ while `taskodel.ini` stays the same.
   (`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`; a value in the daemon's own environment wins,
   `0` waits without end). A run that was cut short all the same is told as «оборван» in
   the daemon's log and in `status`, whatever its exit code.
-- **A task's own model.** A person may give one task a stronger or a cheaper model with its
-  «Модель» line; add the preset to the role first (`preset.fable = claude <model> high`,
-  the default stays). The daemon reads the line itself, no agent takes part, and plays
-  exactly that preset: with its subscription spent the task waits for it and does not go
-  to the standby preset or through the quota switch, while the role's other tasks go on.
-  The line wins over `--<role> <preset>`. A line with an unknown role or preset stops the
-  task instead of running it on the default. `status` lists such tasks under «Своя модель
-  у задач», with what each preset stands for or what is wrong with the line.
+- **A task's own model.** A person may give one task a stronger or a cheaper model with
+  `models` in its header (`models: {reviewer: fable}`); add the preset to the role first
+  (`preset.fable = claude <model> high`, the default stays). The daemon reads the header
+  itself, no agent takes part, and plays exactly that preset: with its subscription spent
+  the task waits for it and does not go to the standby preset or through the quota
+  switch, while the role's other tasks go on. The key wins over `--<role> <preset>`. An
+  unknown role or preset stops the task instead of running it on the default. `status`
+  lists such tasks under «Своя модель у задач», with what each preset stands for or what
+  is wrong with the key.
 - **The quota switch.** For a role with `quota_switch_to` and `quota_below`, `week_below`
   or both, while both runners can play, a short request to Claude comes first: if less
   than `quota_below` is left of the five-hour window, or less than `week_below` of the

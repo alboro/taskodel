@@ -148,11 +148,22 @@ class Project:
         return self.strategy_module.load_strategy(board or self.board())
 
     def task(self, folder: str, name: str, header: str = "", *, plan: bool = False) -> Path:
-        """A task file in a board folder; ``plan`` adds a «Технический план» section."""
+        """A task file of the old kind (its lines under the title, no properties header) in a board folder;
+        ``plan`` adds a «Технический план» section."""
         path = self.tasks / folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
         body = "\n## Технический план\n\nсигнатуры\n" if plan else ""
         path.write_text(f"# {name}\n\n{header}\n\n## Слова владельца\n\nтекст\n{body}", encoding="utf-8")
+        return path
+
+    def headed(self, folder: str, name: str, properties: str = "depends_on: []", *, text: str = "",
+               plan: bool = False) -> Path:
+        """A task file that begins with a properties header; *text* stands under its title."""
+        path = self.tasks / folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        body = "\n## Технический план\n\nсигнатуры\n" if plan else ""
+        path.write_text(f"---\n{properties}\n---\n# {name}\n\n{text}\n\n## Слова владельца\n\nтекст\n{body}",
+                        encoding="utf-8")
         return path
 
 
