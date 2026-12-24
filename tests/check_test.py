@@ -47,6 +47,18 @@ def test_a_section_may_lie_in_any_of_the_rules_files(project, check):
     assert _problems(project, check) == []
 
 
+def test_a_section_may_lie_in_rules_outside_the_project(project, check, monkeypatch, tmp_path):
+    shared = tmp_path / "home" / "shared" / "rules.md"
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    project.write_ini(DEMO_INI.replace("rules = docs/tasks/README.md", "rules = ~/shared/rules.md, docs/tasks/README.md"))
+    project.write_rules("# Своё\n")
+    assert _problems(project, check)[0] == f"no rules file {shared}"
+
+    shared.parent.mkdir(parents=True)
+    shared.write_text(RULES, encoding="utf-8")
+    assert _problems(project, check) == []
+
+
 def test_a_strategy_that_does_not_answer_fails_the_check(project, cli, capsys):
     (project.dir / "board").mkdir()
     (project.dir / "board" / "empty.py").write_text("def make_strategy(settings, project_dir, roles):\n"

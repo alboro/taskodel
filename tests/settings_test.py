@@ -82,6 +82,14 @@ def test_rules_may_be_several_files_read_in_order(project):
     assert project.board().rules == ("docs/tasks/README.md", "docs/roles.md")
 
 
+# Several projects keep one file of common rules outside them all, each beside its own.
+def test_rules_may_lie_outside_the_project(project, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    project.write_ini(DEMO_INI.replace("rules = docs/tasks/README.md", "rules = ~/shared/rules.md, docs/tasks/README.md"))
+
+    assert project.board().rules == (str(tmp_path / "home" / "shared" / "rules.md"), "docs/tasks/README.md")
+
+
 # A role's preset on the other runner stands by: it plays while the role's own runner is
 # limited or not ready.
 def test_each_role_defaults_to_its_preset_with_its_preset_of_the_other_runner_standing_by(project, settings, runners):

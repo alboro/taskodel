@@ -44,8 +44,9 @@ and its own account.
    name, roles, presets, folders. Every key is described below and in the example's
    comments.
 3. Copy `examples/rules.md` to where `taskodel.ini` expects the rules (the `rules` key)
-   and rewrite it for the project. The rules belong to the project entirely: a run
-   reads them inside its own repository.
+   and rewrite it for the project. The rules are the project's files, in its own
+   repository; what several projects have in common can lie in one file outside them
+   (see «Rules shared by several projects» below).
 4. `python3 ~/PhpstormProjects/taskodel/bin/taskodel init --project <project folder>`
    checks the settings and asks the strategy to make its structure: the folders
    strategy creates the folders of `[folders]`, each with a `.gitkeep`.
@@ -115,10 +116,25 @@ the name of the place where a secret lives.
 |---|---|---|
 | `project` | the project's name: the launchd label `local.<project>.board-daemon`, the first line of `status`; Latin letters, digits, `.`, `_`, `-` | yes |
 | `strategy` | where the tasks come from: `folders`, or the path of the project's own `.py` file from the project's root | no, `folders` by default |
-| `rules` | the rules files a run reads, comma-separated, from the project's root | yes |
+| `rules` | the rules files a run reads, in this order, comma-separated; from the project's root, `~` is expanded | yes |
 | `logs` | run logs, the daemon's state and its locks; from the project's root, `~` is expanded | yes |
 | `branch` | the branch on which `status` counts unpushed commits, and the one an agent is told to push once its role's gate is green | yes |
 | `remote` | the remote for the same | yes |
+
+**Rules shared by several projects.** Each board has its own `taskodel.ini` and its own
+daemon, but the boards of one owner often live by the same rules. Keep those in one file
+and name it in every `taskodel.ini` before the project's own file:
+
+```ini
+rules = ~/PhpstormProjects/taskodel/local/rules.md, docs/tasks/README.md
+```
+
+An agent is told to read both, in this order, and a role's section may lie in either.
+Which file wins where they differ is for the rules to say. The folder `local/` of the
+clone is in Taskodel's `.gitignore`, so nothing in it is published with Taskodel; a git
+repository of its own inside it keeps the history of the rules. An agent reads the rules
+when its run begins: an edit of the shared file reaches every board at once, with no
+restart of a daemon.
 
 ### `[accounts]`
 

@@ -272,7 +272,9 @@ def load_board(project_dir: Path) -> Board:
     project = _need("board", given, "project")
     if not PROJECT_NAME.fullmatch(project):
         raise _fail("board", "project", "Latin letters, digits, a dot, _ and -")
-    rules = tuple(part.strip() for part in _need("board", given, "rules").split(",") if part.strip())
+    # With ``~`` several projects can name one file of rules; an agent is told its whole path.
+    rules = tuple(os.path.expanduser(part.strip())
+                  for part in _need("board", given, "rules").split(",") if part.strip())
     logs = Path(os.path.expanduser(_need("board", given, "logs")))
     branch, remote = _need("board", given, "branch"), _need("board", given, "remote")
     strategy = _strategy_name(given)

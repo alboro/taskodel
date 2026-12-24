@@ -15,7 +15,8 @@ import re
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-SKIPPED = {".git", ".venv", "__pycache__", ".pytest_cache"}
+#: ``local`` is its owner's own, never published: ``.gitignore`` names it (tested below).
+SKIPPED = {".git", ".venv", "__pycache__", ".pytest_cache", "local"}
 HEADER = [
     "# SPDX-License-Identifier: MIT",
     "# Copyright (c) 2026 alboro <alboro@users.noreply.github.com>",
@@ -48,6 +49,10 @@ def test_no_words_of_its_owner_no_books_no_server():
     for path in _files():
         text = path.read_text(encoding="utf-8", errors="replace")
         assert not ITS_MATTERS.search(text), path.relative_to(REPO)
+
+
+def test_the_folder_of_rules_shared_by_projects_is_never_published():
+    assert "/local/" in (REPO / ".gitignore").read_text(encoding="utf-8").splitlines()
 
 
 def test_every_source_file_carries_the_mit_header():
