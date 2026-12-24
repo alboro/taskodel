@@ -243,6 +243,31 @@ def test_the_plan_alone_writes_nothing_and_a_second_move_changes_nothing(project
     assert _sums(project) == moved
 
 
+# The task files of a board's first places may lie uncommitted: a move cut short must not leave one half written.
+def test_a_move_cut_short_leaves_every_file_whole(project, migration, monkeypatch):
+    _board_of_both_kinds(project)
+    board = project.board()
+    untouched = _sums(project)
+    plan = migration.plan(board, project.strategy(board))
+    put = migration.os.replace
+    done = []
+
+    def replace(source, target):
+        if len(done) == 2:
+            raise OSError("no space left")
+        done.append(target)
+        put(source, target)
+
+    monkeypatch.setattr(migration.os, "replace", replace)
+
+    with pytest.raises(OSError):
+        migration.write(plan)
+
+    after = _sums(project)
+    assert [key for key in after if after[key] != untouched[key]] == [change.key for change in plan.changes[:2]]
+    assert sorted(after) == sorted(untouched)  # and no file of the move is left beside the tasks
+
+
 def test_only_the_numbered_tasks_of_the_stages_are_moved(project, migration):
     _board_of_both_kinds(project)
     board = project.board()

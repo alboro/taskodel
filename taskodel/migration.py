@@ -13,6 +13,7 @@ What cannot be moved without a guess is left as it is and named.
 from __future__ import annotations
 
 import difflib
+import os
 import re
 import sys
 from collections.abc import Sequence
@@ -234,9 +235,17 @@ def plan(board: Board, strategy: Folders) -> Plan:
 
 
 def write(planned: Plan) -> None:
-    """Rewrite the files of *planned*."""
+    """Rewrite the files of *planned*, each at once: a move cut short leaves every file whole.
+
+    A task of a board's first places may lie uncommitted, so a file half written would be lost work.
+    """
     for change in planned.changes:
-        change.path.write_bytes(change.new.encode("utf-8"))
+        temporary = change.path.with_name(change.path.name + ".moving")
+        try:
+            temporary.write_bytes(change.new.encode("utf-8"))
+            os.replace(temporary, change.path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def _shown(change: Change) -> list[str]:
