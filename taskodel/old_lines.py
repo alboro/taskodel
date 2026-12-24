@@ -28,11 +28,18 @@ REMARK = re.compile(r"\([^)]*(?:\)|\Z)")
 ROLE_AND_PRESET = re.compile(r"(.+?)(?:\s*[—–:]\s*|\s+-\s+)(\S+)")
 #: Where the numbers of «Зависит от» end and the explanation begins.
 EXPLANATION = re.compile(r"[(.\[]")
+#: An old line where the queue used to read it: at the start of a line, by its first words.
+OLD_LINE = re.compile(r"^\*\*(Зависит от|Ждёт владельца|Приоритет|Модел[ьи]):\*\*", re.M)
 
 
 def head(text: str) -> str:
     """The lines between the title and the first section."""
     return text.split("\n## ", 1)[0]
+
+
+def left(text: str) -> tuple[str, ...]:
+    """The old lines that stand between the title and the first section of *text*, by their first words."""
+    return tuple(dict.fromkeys(found.group(1) for found in OLD_LINE.finditer(head(text))))
 
 
 def depends_on(text: str) -> tuple[int, ...]:

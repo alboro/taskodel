@@ -175,15 +175,38 @@ def test_the_properties_of_a_task_are_read_from_its_header(project):
     assert (task.fault, task.old_header) == (None, False)
 
 
-# The header alone: whatever the text of the task says, in whichever words, the queue does not hear it.
-def test_no_phrase_in_the_text_of_a_task_with_a_header_reaches_the_queue(project):
-    project.headed("3-code", "297-b.md", text="**Зависит от:** 249, 257.\n\n**Ждёт владельца:** ответа.\n\n"
+# The header alone: whatever the sections of the task say, in whichever words, the queue does not hear it.
+def test_no_phrase_in_the_sections_of_a_task_with_a_header_reaches_the_queue(project):
+    project.headed("3-code", "297-b.md", text="О зависимостях: 249 и 257 меняют те же файлы.\n\n## Слова владельца\n\n"
+                   "**Зависит от:** 249, 257.\n\n**Ждёт владельца:** ответа.\n\n"
                    "**Приоритет:** вне порядка.\n\n**Модель:** ревьюер — fable.")
 
     [task] = project.strategy().tasks("realizator")
 
     assert (task.depends_on, task.owner_wait, task.raised, task.models) == ((), None, False, ())
     assert (task.fault, task.old_header) == (None, False)
+
+
+# While the boards are being moved, somebody who still knows the old rules may write an old line into a
+# task that has its header already. Which of the two is true nobody can tell: the task is not taken.
+def test_an_old_line_under_the_title_of_a_task_with_a_header_is_the_fault_of_the_task(project):
+    project.headed("3-code", "297-b.md", "depends_on: [249]", text="**Зависит от:** 249, 257.\n\n"
+                   "**Ждёт владельца:** ответа.\n\nТекст.\n\n## Слова владельца\n\n**Приоритет:** в тексте раздела.")
+
+    [task] = project.strategy().tasks("realizator")
+
+    assert task.fault == ("the task has its header and still the old lines «Зависит от», «Ждёт владельца» under its "
+                          "title: put what they say into the header and take them away")
+    assert (task.depends_on, task.owner_wait, task.raised, task.models, task.old_header) == ((), None, False, (), False)
+
+
+def test_one_old_line_beside_the_header_is_named_alone(project):
+    project.headed("3-code", "297-b.md", text="**Модели:** ревьюер — fable.")
+
+    [task] = project.strategy().tasks("realizator")
+
+    assert task.fault == ("the task has its header and still the old line «Модели» under its title: put what it "
+                          "says into the header and take it away")
 
 
 def test_raised_tasks_of_the_header_go_before_the_others(project):

@@ -258,7 +258,9 @@ the backlog, of each role's folder, of the finished tasks and their subfolders.
 
 While a board is being moved, a numbered task file that has no header yet is still read
 by its old lines (a role in «Модель» by its title or its key), and `status` lists such
-tasks under «Old header». This bridge is temporary: it goes once the boards are moved.
+tasks under «Old header». This bridge is temporary: it goes once the boards are moved. A task
+file that has its header and still an old line under its title tells its properties
+twice: nobody takes it, and `status` names it with the line among the header errors.
 What `migrate` says is English; the old lines it looks for and the three beginnings it
 writes into a task file are Russian, the language of the boards that had those lines.
 

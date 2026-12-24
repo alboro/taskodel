@@ -45,13 +45,21 @@ def told(text: str, numbered: bool) -> Told:
     """The properties of the task file *text*: those of its header, and of nothing but its header.
 
     The bridge, while the boards are moved: a numbered file without a header is read by its old
-    lines. A raw file without a header has no properties.
+    lines. A raw file without a header has no properties. A file with a header that still has an old
+    line under its title tells its properties twice, and nobody can say which is true: that is its
+    fault, like a slip in the header.
     """
     if properties.has_header(text):
         try:
-            return Told(properties.parse(text))
+            read = properties.parse(text)
         except properties.HeaderError as error:
             return Told(Properties(), fault=str(error))
+        if stale := old_lines.left(text):
+            lines, they, them = (("lines", "they say", "them") if len(stale) > 1 else ("line", "it says", "it"))
+            named = ", ".join(f"«{name}»" for name in stale)
+            return Told(Properties(), fault=f"the task has its header and still the old {lines} {named} under its "
+                                            f"title: put what {they} into the header and take {them} away")
+        return Told(read)
     if numbered:
         return Told(old_lines.read(text), old_header=True)
     return Told(Properties())
