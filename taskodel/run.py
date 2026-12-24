@@ -6,7 +6,8 @@
 The run holds its lane's lock (``locks.py``) until it exits, even when the daemon is stopped
 or restarted. A task that did not change in its run is skipped until somebody changes it.
 A run that ended on its runner's limit midway is noted: the task's next run goes on with its
-work instead of beginning anew.
+work instead of beginning anew. A run its runner broke is not held against the task, unless the
+task's runs broke after some work ``BREAKS_WITH_WORK`` times in a row: work costs money.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import activity, runners, say
-from .limits import limit_message, remember_limit, reset_time, with_reset
+from .limits import break_words, limit_message, remember_limit, reset_time, with_reset
 from .settings import Board, Role
 from .state import RunRecord, State, now
 from .strategy import Strategy, Task
@@ -29,6 +30,8 @@ from .strategy import Strategy, Task
 NOT_A_FILE_NAME = re.compile(r"[^\w.\-]")
 #: What the agent of a run does first; the test gate's stages follow it (``gate.py``).
 AGENT = "agent"
+#: How many runs of a task in a row may break after their agent had begun to work; then the task is skipped.
+BREAKS_WITH_WORK = 3
 
 
 def role_prompt(role: Role, task: Task, rules: Sequence[str], locator: str, cut_by: str | None = None) -> str:
@@ -134,11 +137,13 @@ def launch(job: RunnableJob, lock: int, board: Board, strategy: Strategy) -> Run
 
 def finish(
     run: Run, stuck: dict[str, str], strategy: Strategy, limit: activity.LimitHit | None = None,
-    background_stopped: bool = False,
+    background_stopped: bool = False, given_up: bool = False,
 ) -> RunRecord:
     """Release the run's lock and record how it ended; a task that did not move is marked skipped.
 
     *background_stopped*: Claude Code cut the run short, though its exit code says it went well.
+    *given_up*: the run broke, and so did the task's runs before it, each after some work
+    (``BREAKS_WITH_WORK`` in a row): the task is skipped like one that did not move.
     """
     os.close(run.lock)
     record = run.record
@@ -147,7 +152,16 @@ def finish(
     place, label = record.place, record.label
     if background_stopped:
         say(f"{place}: задача {label} — прогон оборван: фоновая работа агента не закончилась в срок")
-    if limit is not None and limit.is_outage:
+    if limit is not None and limit.is_break and given_up:
+        stuck[record.task] = record.fingerprint
+        say(f"{place}: задача {label} — прогон оборвался {BREAKS_WITH_WORK} раза подряд после начатой работы "
+            f"({break_words(limit)}) — пропускаю, пока её файл не изменится")
+    elif limit is not None and limit.is_break:
+        # Not the task's fault, whatever the runner said: the task waits for the runner or goes to the other one.
+        name = runners.NAMES.get(record.provider, record.provider)
+        say(f"{place}: задача {label} — прогон {name} оборвался (код {code}): {break_words(limit)}; "
+            f"задача остаётся в очереди, следующая попытка после {reset_time(limit)}")
+    elif limit is not None and limit.is_outage:
         # Not the task's fault either: the runner could not reach its API.
         name = runners.NAMES.get(record.provider, record.provider)
         say(f"{place}: задача {label} — нет связи с {name} (код {code}); задача остаётся в очереди, "
@@ -182,13 +196,34 @@ def _note_cut(state: State, record: RunRecord, limited: activity.LimitHit | None
         state.cut.pop(record.label, None)
 
 
+def _note_break(state: State, record: RunRecord, limited: activity.LimitHit | None,
+                seen: activity.Activity | None) -> bool:
+    """Count the task's runs that broke after some work; whether this one is the last the task is given.
+
+    A break before the agent did anything spent nothing on the task and is not counted; a run that
+    ended with no limit, lost connection or break forgets the count.
+    """
+    if record.stage != AGENT:
+        return False
+    if limited is None:
+        state.task_breaks.pop(record.label, None)
+    elif limited.is_break and seen is not None and seen.tool_calls:
+        times = state.task_breaks.get(record.label, 0) + 1
+        if times >= BREAKS_WITH_WORK:
+            state.task_breaks.pop(record.label, None)
+            return True
+        state.task_breaks[record.label] = times
+    return False
+
+
 def done(state: State, run: Run, stuck: dict[str, str], strategy: Strategy, watched: bool,
          limited: activity.LimitHit | None = None, seen: activity.Activity | None = None) -> None:
     """Record that *run* has ended, and how; *watched* — this daemon saw its last stage end."""
     record = run.record
     _note_cut(state, record, limited, seen)
+    given_up = _note_break(state, record, limited, seen)
     if watched:
-        state.last = finish(run, stuck, strategy, limited, bool(seen and seen.background_stopped))
+        state.last = finish(run, stuck, strategy, limited, bool(seen and seen.background_stopped), given_up)
     else:  # it ended while no daemon watched: nobody knows its exit code, and its task is not marked
         if limited is not None:
             say(f"{record.place}: задача {record.label} — прогон кончился на лимите: "
@@ -201,7 +236,9 @@ def done(state: State, run: Run, stuck: dict[str, str], strategy: Strategy, watc
 def ended_unseen(state: State, record: RunRecord, logs: Path) -> None:
     """Record that a run an earlier daemon started has ended."""
     seen = run_activity(logs, record)
-    limited = with_reset(seen.limit_hit if seen else None)
+    hit = seen.limit_hit if seen else None
+    # Nobody saw whether the run moved its task, and its task is not marked: a break is not held against anyone.
+    limited = with_reset(None if hit is not None and hit.is_break else hit)
     if limited is not None:
         say(f"{record.place}: задача {record.label} — прогон кончился на лимите: "
             f"{limit_message(record.provider, limited)}")

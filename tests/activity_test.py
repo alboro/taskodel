@@ -14,7 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from tests.support import BACKGROUND_STOPPED, CODEX_LIMIT_LOG, CODEX_LIMIT_MESSAGE, codex_rate_limits, event, rate_limit
+from tests.support import (
+    BACKGROUND_STOPPED, CODEX_BREAK_LOG, CODEX_BREAK_MESSAGE, CODEX_LIMIT_LOG, CODEX_LIMIT_MESSAGE, codex_rate_limits,
+    event, rate_limit,
+)
 
 
 def test_the_log_tells_what_the_run_did_and_what_it_cost(activity, tmp_path):
@@ -198,9 +201,18 @@ def test_a_claude_run_that_could_not_reach_the_api_reports_an_outage(activity, t
 
 
 @pytest.mark.parametrize("status", [400, 401, 403])
-def test_a_claude_api_error_of_the_request_itself_is_no_outage(activity, tmp_path, status):
+def test_a_claude_api_error_of_the_request_itself_is_a_break_and_no_outage(activity, tmp_path, status):
     log = tmp_path / "run.jsonl"
     log.write_text(_claude_failure(status, "API Error: 401 invalid token"), encoding="utf-8")
+    hit = activity.activity(log).limit_hit
+    assert hit == activity.LimitHit(0, activity.BREAK_WINDOW, "API Error: 401 invalid token")
+    assert hit.is_break and hit.is_failure and not hit.is_outage
+
+
+def test_a_claude_run_that_ended_well_reports_no_break(activity, tmp_path):
+    log = tmp_path / "run.jsonl"
+    log.write_text(event(type="result", subtype="success", is_error=False, terminal_reason="completed",
+                         result="Готово."), encoding="utf-8")
     assert activity.activity(log).limit_hit is None
 
 
@@ -223,11 +235,40 @@ def test_a_codex_run_that_lost_its_connection_reports_an_outage(activity, tmp_pa
     assert activity.activity(log, "codex").limit_hit == activity.LimitHit(0, activity.OUTAGE_WINDOW)
 
 
-def test_a_codex_failure_of_the_task_itself_is_no_outage(activity, tmp_path):
+def test_a_codex_failure_of_the_request_itself_is_a_break_and_no_outage(activity, tmp_path):
+    message = "unexpected status 400 Bad Request: invalid model"
     log = tmp_path / "run.jsonl"
-    log.write_text(event(type="turn.failed", error={"message": "unexpected status 400 Bad Request: invalid model"}),
-                   encoding="utf-8")
+    log.write_text(event(type="turn.failed", error={"message": message}), encoding="utf-8")
+    hit = activity.activity(log, "codex").limit_hit
+    assert hit == activity.LimitHit(0, activity.BREAK_WINDOW, message)
+    assert hit.is_break and not hit.is_outage
+
+
+# 23 Dec 2026: Codex ended a run on «workspace routing discovery failed» before its agent did anything.
+# The words were not in the list of lost connections: the task was skipped as one that did not move,
+# and twenty-eight tasks waited behind it for a day.
+def test_a_codex_run_that_failed_in_words_nobody_has_listed_reports_a_break(activity, tmp_path):
+    log = tmp_path / "run.jsonl"
+    log.write_text(CODEX_BREAK_LOG, encoding="utf-8")
+    seen = activity.activity(log, "codex")
+    assert seen.limit_hit == activity.LimitHit(0, activity.BREAK_WINDOW, CODEX_BREAK_MESSAGE)
+    assert seen.tool_calls == 0
+
+
+def test_a_codex_turn_that_failed_and_then_went_through_is_no_break(activity, tmp_path):
+    log = tmp_path / "run.jsonl"
+    log.write_text("\n".join([
+        event(type="turn.failed", error={"message": CODEX_BREAK_MESSAGE}),
+        event(type="item.completed", item={"id": "item_2", "type": "agent_message", "text": "Готово."}),
+        event(type="turn.completed", usage={"input_tokens": 2, "output_tokens": 1}),
+    ]), encoding="utf-8")
     assert activity.activity(log, "codex").limit_hit is None
+
+
+def test_a_lost_connection_stays_an_outage_with_no_words_kept(activity):
+    assert activity.LimitHit(0, activity.OUTAGE_WINDOW).is_failure
+    assert not activity.LimitHit(0, activity.OUTAGE_WINDOW).is_break
+    assert not activity.LimitHit(1796603400, "five_hour").is_failure
 
 
 def test_a_claude_run_whose_background_work_was_stopped_tells_it(activity, tmp_path):

@@ -290,10 +290,20 @@ while `taskodel.ini` stays the same.
 - **Lost connection.** A run that could not reach its runner's API does not mark its task
   either: Claude's final `result` with `terminal_reason: api_error` and no HTTP status or
   a 5xx one (no network, DNS, a server error), or Codex's failed turn on a dropped stream,
-  a DNS error or a 5xx answer. A 4xx error (a bad token, a refused request) is the run's
-  own failure and marks the task as usual. The runner rests for five minutes, the same way
-  as after a limit: the task stays in the queue and the role plays on its standby preset
-  meanwhile; `status` shows «нет связи до …».
+  a DNS error or a 5xx answer. The runner rests for five minutes, the same way as after a
+  limit: the task stays in the queue and the role plays on its standby preset meanwhile;
+  `status` shows «нет связи до …».
+- **A run its runner broke.** Whatever else a runner says when it ends a run with an error
+  — Codex's failed turn in words no list knows («workspace routing discovery failed»),
+  Claude's `result` with `is_error` (a 4xx answer, a bad token) — the task is not to blame
+  and is not marked, as long as the run left it as it was. The runner rests five minutes,
+  twice as long after each break in a row and an hour at most, so a runner that fails every
+  time is tried about once an hour; the role plays on its standby preset meanwhile.
+  `status` shows «прогон оборвался, пробую снова после …» with the runner's words. A break
+  before the agent did anything costs nothing and is never held against the task. A task
+  whose runs broke three times in a row after their agent had begun to work is skipped
+  until somebody changes it: work costs money. An agent that moved its task before the
+  runner's error is taken as one that ended well.
 - **Background work.** An agent may leave subagents or long commands running and end its
   turn: Claude Code wakes it when they finish, but in `-p` it waits only ten minutes, then
   stops them and ends the run with the task half done. A run waits an hour instead

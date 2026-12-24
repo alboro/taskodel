@@ -22,6 +22,10 @@ SEVEN_DAY_WINDOW = "seven_day"
 #: Not a subscription window: the runner could not reach its API (no network, DNS, a server error).
 #: The run is no fault of the task's: the runner rests a few minutes and the task stays in the queue.
 OUTAGE_WINDOW = "outage"
+#: Not a subscription window either: the runner ended the run with an error in words nobody has listed
+#: (Codex's «workspace routing discovery failed», an API error of the request itself). Whatever the words,
+#: the task is not to blame: the runner rests, longer after each break in a row, and the task stays in the queue.
+BREAK_WINDOW = "break"
 #: Codex's windows by their length in minutes, named as Claude names its own.
 CODEX_WINDOWS = {300: FIVE_HOUR_WINDOW, 10080: SEVEN_DAY_WINDOW}
 #: «You’ve hit your usage limit. … try again at 2:55 AM.»: the ChatGPT subscription is spent
@@ -70,10 +74,16 @@ class SubscriptionUse:
 
 @dataclass(frozen=True)
 class LimitHit:
-    """A runner's spent subscription: when it resets (Unix time; 0 — the runner did not say) and its window."""
+    """A runner's spent subscription: when it resets (Unix time; 0 — the runner did not say) and its window.
+
+    Also a run that failed with the subscription not spent: a lost connection (``OUTAGE_WINDOW``) or a
+    break (``BREAK_WINDOW``); ``resets_at`` is then when the runner is tried again.
+    """
 
     resets_at: int
     window: str | None
+    #: What the runner said when it broke the run: the status shows it.
+    detail: str | None = None
 
     @property
     def is_five_hour(self) -> bool:
@@ -82,6 +92,15 @@ class LimitHit:
     @property
     def is_outage(self) -> bool:
         return self.window == OUTAGE_WINDOW
+
+    @property
+    def is_break(self) -> bool:
+        return self.window == BREAK_WINDOW
+
+    @property
+    def is_failure(self) -> bool:
+        """The run failed and the subscription is not spent: the runner rests for minutes, not until a reset."""
+        return self.window in (OUTAGE_WINDOW, BREAK_WINDOW)
 
 
 @dataclass(frozen=True)
@@ -194,9 +213,20 @@ def codex_outage(message: str) -> LimitHit | None:
     return LimitHit(0, OUTAGE_WINDOW) if CODEX_OUTAGE.search(message) else None
 
 
+def runner_break(message: str) -> LimitHit:
+    """The break of a run its runner ended with an error that is neither a limit nor a lost connection."""
+    return LimitHit(0, BREAK_WINDOW, _short(message, 200) or None)
+
+
+def claude_break(result_event: dict) -> LimitHit | None:
+    """The break a Claude run's final ``result`` reports: it ended on an error (``claude_outage`` is asked first)."""
+    return runner_break(str(result_event.get("result", ""))) if result_event.get("is_error") else None
+
+
 def _claude_activity(events: Iterable[dict]) -> Activity:
     tool_calls, last_tool, last_text, result, cost, subscription, hit = 0, None, None, None, None, None, None
     outage: LimitHit | None = None
+    broke: LimitHit | None = None
     for event in events:
         if event.get("type") == "assistant":
             for part in event.get("message", {}).get("content", []):
@@ -209,6 +239,7 @@ def _claude_activity(events: Iterable[dict]) -> Activity:
             result = _short(str(event.get("result", "")), 400)
             cost = event.get("total_cost_usd")
             outage = claude_outage(event)
+            broke = None if outage else claude_break(event)
         elif event.get("type") == "rate_limit_event":
             info = event.get("rate_limit_info") or {}
             hit = LimitHit(info.get("resetsAt") or 0, info.get("rateLimitType")) if info.get("status") == "rejected" else None
@@ -219,7 +250,7 @@ def _claude_activity(events: Iterable[dict]) -> Activity:
                     five.get("utilization"), five.get("resetsAt", 0), week.get("utilization"), week.get("resetsAt", 0),
                 )
     # A spent subscription is told by its own event and wins over the API error the run ended on.
-    return Activity(tool_calls, last_tool, last_text, result, cost, subscription, hit or outage)
+    return Activity(tool_calls, last_tool, last_text, result, cost, subscription, hit or outage or broke)
 
 
 CODEX_TOOLS = {"command_execution": "command", "file_change": "changes", "mcp_tool_call": "tool", "web_search": "query"}
@@ -272,7 +303,7 @@ def codex_limit(message: str, written: datetime) -> LimitHit | None:
 
 def _codex_activity(events: Iterable[dict], written: datetime) -> Activity:
     tools_seen: set[str] = set()
-    last_tool = last_text = result = error = hit = None
+    last_tool = last_text = result = error = hit = broke = None
     for event in events:
         event_type = event.get("type")
         if event_type in ("item.started", "item.updated", "item.completed"):
@@ -287,7 +318,7 @@ def _codex_activity(events: Iterable[dict], written: datetime) -> Activity:
             elif event_type == "item.completed" and kind == "agent_message":
                 last_text = item["text"]
         elif event_type == "turn.completed":
-            hit = None
+            hit = broke = None
             if last_text:
                 result = _short(last_text, 400)
         elif event_type in ("turn.failed", "error"):
@@ -297,11 +328,13 @@ def _codex_activity(events: Iterable[dict], written: datetime) -> Activity:
             if event_type == "turn.failed":
                 # Only the failed turn says the connection is gone: «Reconnecting…» errors before it are retries.
                 hit = hit or codex_outage(message)
+                # In any other words the failed turn is a break: the runner ended the run, not the task.
+                broke = runner_break(message)
                 result = _short(message, 400)
             else:
                 error = _short(message, 400)
     return Activity(len(tools_seen), last_tool, _short(last_text) if last_text else None, result or error, None,
-                    limit_hit=hit)
+                    limit_hit=hit or broke)
 
 
 def activity(log: Path, provider: runners.Provider = "claude") -> Activity:

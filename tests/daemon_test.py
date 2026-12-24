@@ -17,7 +17,7 @@ from datetime import datetime
 import pytest
 
 from tests.support import (
-    BACKGROUND_STOPPED,
+    BACKGROUND_STOPPED, CODEX_BREAK_AFTER_WORK_LOG, CODEX_BREAK_LOG, CODEX_BREAK_MESSAGE,
     CODEX_LIMIT_LOG, CODEX_LIMIT_MESSAGE, DEMO_INI, FABLE_INI, ONE_ROLE_INI, EndedProcess, GoingProcess,
     codex_rate_limits, event, rate_limit,
 )
@@ -378,6 +378,143 @@ def test_a_run_that_lost_its_connection_keeps_its_task_and_rests_the_runner_a_fe
     assert f"Лимиты: Claude — нет связи до {daemon.reset_time(rest)}, Codex — не исчерпан" in lines
     assert f"Дальше по очереди: 2-plan/317-a.md (ждёт связи до {daemon.reset_time(rest)})" in lines
     assert task.exists()
+
+
+# 23 Dec 2026: Codex ended task 392's run on «workspace routing discovery failed» before its agent did
+# anything. The words were in no list, so the task was skipped as one that did not move, and twenty-eight
+# tasks waited behind it for a day. Whatever a runner says when it breaks a run, the task is not to blame.
+def test_a_run_its_runner_broke_keeps_its_task_which_is_taken_again_at_once_on_the_other_runner(
+    project, daemon, state, status, settings, activity, runners, monkeypatch, capsys,
+):
+    task = project.task("3-code", "392-layers.md", "**Зависит от:** —", plan=True)
+    project.logs.mkdir()
+    monkeypatch.setattr(runners, "check", _ready(runners))
+    monkeypatch.setattr(activity, "probe_claude_quota", lambda model, access: activity.ClaudeQuota(0.99))
+    launch, taken = _launches(daemon, state, stop_after=1,
+                              log=lambda job: CODEX_BREAK_LOG if job.assignment.provider == "codex" else "")
+    monkeypatch.setattr(daemon, "launch", launch)
+    board = project.board()
+    strategy = project.strategy(board)
+    assignments = settings.assignments(board)
+    before = int(daemon.time.time())
+
+    assert daemon.serve(board, strategy, assignments, interval=0, once=False) == 0
+
+    assert _played(taken) == [("392-layers.md", "codex gpt-6.2-sol/high"), ("392-layers.md", "claude sonnet/high")]
+    saved = state.load_state(project.logs)
+    assert saved.stuck == {}
+    rest = saved.limits["codex"]
+    assert (rest.window, rest.detail) == (activity.BREAK_WINDOW, CODEX_BREAK_MESSAGE)
+    assert before + daemon.OUTAGE_REST_SECONDS <= rest.resets_at <= int(daemon.time.time()) + daemon.OUTAGE_REST_SECONDS
+    assert saved.runner_breaks == {"codex": 1}
+    # Its agent did nothing: there is no work to go on with, and nothing was spent on the task.
+    assert saved.cut == {} and saved.task_breaks == {}
+    assert task.exists()
+    assert f"задача 392 — прогон Codex оборвался (код 1): {CODEX_BREAK_MESSAGE}" in capsys.readouterr().out
+    lines = status.status_lines(board, strategy, assignments, project.dir / "agent.plist")
+    assert (f"Лимиты: Claude — не исчерпан, Codex — прогон оборвался, пробую снова после {daemon.reset_time(rest)} "
+            f"({CODEX_BREAK_MESSAGE})") in lines
+
+
+def test_a_runner_rests_longer_after_each_break_in_a_row_up_to_an_hour(daemon):
+    assert [daemon.break_rest(before) for before in range(6)] == [300, 600, 1200, 2400, 3600, 3600]
+
+
+def _codex_realizator_once(project, daemon, state, settings, runners, monkeypatch, log, saved=None):
+    """One pass of the daemon whose realizator plays on Codex and whose run leaves *log*; the state after it."""
+    project.task("3-code", "300-code.md", plan=True)
+    project.logs.mkdir()
+    if saved is not None:
+        state.save_state(project.logs, saved)
+    monkeypatch.setattr(runners, "check", _ready(runners))
+    launch, taken = _launches(daemon, state, log=lambda job: log)
+    monkeypatch.setattr(daemon, "launch", launch)
+    board = project.board()
+    assert daemon.serve(board, project.strategy(board), settings.assignments(board, {"realizator": "codex"}),
+                        interval=0, once=True) == 0
+    return state.load_state(project.logs)
+
+
+def test_the_rest_after_a_break_counts_the_breaks_of_that_runner_in_a_row(project, daemon, state, settings, runners,
+                                                                         monkeypatch):
+    before = int(daemon.time.time())
+
+    saved = _codex_realizator_once(project, daemon, state, settings, runners, monkeypatch, CODEX_BREAK_LOG,
+                                   state.State(runner_breaks={"codex": 2}))
+
+    assert saved.runner_breaks == {"codex": 3}
+    assert before + 1200 <= saved.limits["codex"].resets_at <= int(daemon.time.time()) + 1200
+    assert saved.stuck == {}
+
+
+def test_a_run_that_ended_with_no_break_forgets_the_breaks_before_it(project, daemon, state, settings, runners,
+                                                                    monkeypatch):
+    ended_well = event(type="turn.completed", usage={"input_tokens": 2, "output_tokens": 1})
+
+    saved = _codex_realizator_once(project, daemon, state, settings, runners, monkeypatch, ended_well,
+                                   state.State(runner_breaks={"codex": 2}, task_breaks={"300": 2}))
+
+    assert saved.runner_breaks == {} and saved.task_breaks == {}
+    # A run that ended well and left its task as it was is the old case: no running in circles.
+    assert list(saved.stuck) == ["docs/tasks/3-code/300-code.md"]
+
+
+def test_a_run_that_broke_after_some_work_keeps_its_task_and_the_next_run_goes_on_with_it(
+    project, daemon, state, settings, runners, monkeypatch,
+):
+    saved = _codex_realizator_once(project, daemon, state, settings, runners, monkeypatch, CODEX_BREAK_AFTER_WORK_LOG)
+
+    assert saved.stuck == {}
+    assert saved.task_breaks == {"300": 1}
+    assert saved.cut == {"300": "codex"}
+
+
+# Work costs money: a task whose runs break after some work again and again is not taken for ever.
+def test_a_task_whose_runs_broke_after_some_work_three_times_in_a_row_is_skipped(
+    project, daemon, state, settings, runners, monkeypatch, capsys,
+):
+    saved = _codex_realizator_once(project, daemon, state, settings, runners, monkeypatch, CODEX_BREAK_AFTER_WORK_LOG,
+                                   state.State(task_breaks={"300": 2}))
+
+    assert list(saved.stuck) == ["docs/tasks/3-code/300-code.md"]
+    assert saved.task_breaks == {}
+    assert (f"задача 300 — прогон оборвался 3 раза подряд после начатой работы ({CODEX_BREAK_MESSAGE}) — пропускаю, "
+            f"пока её файл не изменится") in capsys.readouterr().out
+
+
+def test_a_break_at_the_end_of_a_run_that_moved_its_task_is_no_break(project, daemon, state, settings, runners,
+                                                                    monkeypatch):
+    task = project.task("3-code", "300-code.md", plan=True)
+    project.logs.mkdir()
+    monkeypatch.setattr(runners, "check", _ready(runners))
+
+    def launch(job, lock, board, strategy):
+        (board.logs / "run.jsonl").write_text(CODEX_BREAK_LOG, encoding="utf-8")
+        run = _ended_run(daemon, state, job, lock, strategy)
+        task.write_text(task.read_text(encoding="utf-8") + "\nСделано.\n", encoding="utf-8")
+        return run
+
+    monkeypatch.setattr(daemon, "launch", launch)
+    board = project.board()
+
+    assert daemon.serve(board, project.strategy(board), settings.assignments(board, {"realizator": "codex"}),
+                        interval=0, once=True) == 0
+
+    saved = state.load_state(project.logs)
+    assert saved.limits == {} and saved.runner_breaks == {} and saved.stuck == {}
+    assert saved.last.moved is True
+
+
+def test_the_state_file_keeps_what_the_runner_said_of_a_break(project, state, activity):
+    project.logs.mkdir()
+    hit = activity.LimitHit(1796603400, activity.BREAK_WINDOW, CODEX_BREAK_MESSAGE)
+    state.save_state(project.logs, state.State(limits={"codex": hit}, runner_breaks={"codex": 1},
+                                               task_breaks={"300": 1}))
+
+    saved = state.load_state(project.logs)
+
+    assert saved.limits == {"codex": hit}
+    assert (saved.runner_breaks, saved.task_breaks) == ({"codex": 1}, {"300": 1})
 
 
 def test_a_run_whose_background_work_was_stopped_says_so(

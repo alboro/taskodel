@@ -188,6 +188,35 @@ CODEX_LIMIT_LOG = "\n".join([
 ]) + "\n"
 
 
+#: What Codex said when it ended a run before its agent did anything (23 Dec 2026, a real run): words that
+#: are neither a spent subscription nor one of the listed ways to lose a connection.
+CODEX_BREAK_MESSAGE = "workspace routing discovery failed"
+
+#: The whole log of that run.
+CODEX_BREAK_LOG = "\n".join([
+    "Reading additional input from stdin. Close stdin to start the turn.",
+    event(type="thread.started", thread_id="01a2a073-4b67-7ee3-a6d7-2d8b3d71755e"),
+    event(type="turn.started"),
+    event(type="error", message=f"Reconnecting... 5/5 ({CODEX_BREAK_MESSAGE})"),
+    event(type="item.completed", item={
+        "id": "item_0", "type": "error", "severity": "warning",
+        "message": f"Falling back from WebSockets to HTTPS transport. {CODEX_BREAK_MESSAGE}",
+    }),
+    event(type="error", message=f"Reconnecting... 5/5 ({CODEX_BREAK_MESSAGE})"),
+    event(type="error", message=CODEX_BREAK_MESSAGE),
+    event(type="turn.failed", error={"message": CODEX_BREAK_MESSAGE}),
+]) + "\n"
+
+#: A run that broke after its agent had begun: one command, then the runner's error.
+CODEX_BREAK_AFTER_WORK_LOG = "\n".join([
+    event(type="thread.started", thread_id="01a2a073-4b67-7ee3-a6d7-2d8b3d71755e"),
+    event(type="turn.started"),
+    event(type="item.completed", item={"id": "item_1", "type": "command_execution", "command": "pytest -q",
+                                       "status": "completed"}),
+    event(type="turn.failed", error={"message": CODEX_BREAK_MESSAGE}),
+]) + "\n"
+
+
 def codex_rate_limits(timestamp: str, primary: dict | None, secondary: dict | None) -> str:
     """One ``token_count`` line of a Codex session log (``<codex_home>/sessions/…/rollout-*.jsonl``)."""
     return event(timestamp=timestamp, type="event_msg", payload={

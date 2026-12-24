@@ -6,7 +6,8 @@
 A run that ran out of its runner's subscription is not the task's fault: the runner rests
 until its window resets, and the role plays on its preset of the other runner meanwhile.
 Nor is a run that could not reach its runner's API (no network, a server error): the runner
-rests ``OUTAGE_REST_SECONDS``.
+rests ``OUTAGE_REST_SECONDS``. Nor is a run its runner broke in any other words: the runner
+rests ``break_rest`` — longer after each break in a row.
 """
 
 from __future__ import annotations
@@ -26,13 +27,24 @@ RESUME_MARGIN_SECONDS = 60
 UNKNOWN_RESET_SECONDS = 30 * 60
 #: How long a runner rests after a run that could not reach its API (``activity.OUTAGE_WINDOW``).
 OUTAGE_REST_SECONDS = 5 * 60
+#: The longest rest of a runner that breaks run after run (``activity.BREAK_WINDOW``).
+BREAK_REST_MAX_SECONDS = 60 * 60
 
 
-def with_reset(hit: activity.LimitHit | None) -> activity.LimitHit | None:
+def break_rest(breaks_before: int) -> int:
+    """How long a runner rests after a break: ``OUTAGE_REST_SECONDS``, twice as long after each break in a
+    row before this one, an hour at most. A runner that fails every time is tried about once an hour."""
+    return min(OUTAGE_REST_SECONDS * 2 ** min(breaks_before, 16), BREAK_REST_MAX_SECONDS)
+
+
+def with_reset(hit: activity.LimitHit | None, breaks_before: int = 0) -> activity.LimitHit | None:
     """*hit* with a reset: a runner that did not name one rests for ``UNKNOWN_RESET_SECONDS``;
-    one that could not reach its API, for ``OUTAGE_REST_SECONDS``."""
+    one that could not reach its API, for ``OUTAGE_REST_SECONDS``; one that broke the run, for
+    ``break_rest(breaks_before)`` — *breaks_before* is how many of its runs in a row broke before this one."""
     if hit is not None and hit.is_outage:
         return replace(hit, resets_at=int(time.time()) + OUTAGE_REST_SECONDS)
+    if hit is not None and hit.is_break:
+        return replace(hit, resets_at=int(time.time()) + break_rest(breaks_before))
     if hit is None or hit.resets_at:
         return hit
     return replace(hit, resets_at=int(time.time()) + UNKNOWN_RESET_SECONDS)
@@ -47,10 +59,26 @@ def reset_time(hit: activity.LimitHit) -> str:
     return f"{datetime.fromtimestamp(hit.resets_at):%d.%m %H:%M}"
 
 
+def break_words(hit: activity.LimitHit) -> str:
+    """What the runner said when it broke the run."""
+    return hit.detail or "причину раннер не назвал"
+
+
+def count_break(state: State, provider: str, hit: activity.LimitHit | None) -> None:
+    """Keep how many runs of *provider* in a row broke: one more after a break, none after a run that ended
+    with nothing of the kind; a limit or a lost connection leaves the count as it is."""
+    if hit is None:
+        state.runner_breaks.pop(provider, None)
+    elif hit.is_break:
+        state.runner_breaks[provider] = state.runner_breaks.get(provider, 0) + 1
+
+
 def limit_message(provider: str, hit: activity.LimitHit) -> str:
     name = runners.NAMES.get(provider, provider)
     if hit.is_outage:
         return f"нет связи с {name}, следующая попытка после {reset_time(hit)}"
+    if hit.is_break:
+        return f"прогон {name} оборвался ({break_words(hit)}), следующая попытка после {reset_time(hit)}"
     return f"лимит {name} исчерпан до {reset_time(hit)}"
 
 
@@ -64,7 +92,11 @@ def forget_reset_limits(state: State) -> None:
         if time.time() >= hit.resets_at + RESUME_MARGIN_SECONDS:
             del state.limits[provider]
             name = runners.NAMES.get(provider, provider)
-            say(f"{name}: пробую снова после сбоя связи" if hit.is_outage else f"лимит {name} сброшен — снова даю ему задачи")
+            if hit.is_break:
+                say(f"{name}: пробую снова после оборванного прогона")
+            else:
+                say(f"{name}: пробую снова после сбоя связи" if hit.is_outage
+                    else f"лимит {name} сброшен — снова даю ему задачи")
 
 
 @dataclass

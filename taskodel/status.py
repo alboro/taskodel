@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import activity, gate, queue, runners
 from .daemon import in_flight
-from .limits import active_limits, reset_time
+from .limits import active_limits, break_words, reset_time
 from .locks import DAEMON_LOCK, held_lanes, is_held
 from .settings import BACKLOG, DONE, Board, Role
 from .state import RunRecord, load_state
@@ -69,6 +69,8 @@ def _limits_line(providers: list[str], limits: Mapping[str, activity.LimitHit]) 
         hit = limits.get(provider)
         if hit is None:
             told = "не исчерпан"
+        elif hit.is_break:
+            told = f"прогон оборвался, пробую снова после {reset_time(hit)} ({break_words(hit)})"
         else:
             told = f"нет связи до {reset_time(hit)}" if hit.is_outage else f"исчерпан до {reset_time(hit)}"
         parts.append(f"{runners.NAMES.get(provider, provider)} — {told}")
@@ -129,6 +131,8 @@ def _waiting_reason(
     spent = [limits[preset.provider] for preset in (assignment, standby) if preset and preset.provider in limits]
     if spent:
         first = min(spent, key=lambda hit: hit.resets_at)
+        if first.is_break:
+            return f"ждёт до {reset_time(first)}: прогон оборвался"
         return f"ждёт связи до {reset_time(first)}" if first.is_outage else f"ждёт сброса лимита до {reset_time(first)}"
     return "раннер недоступен"
 

@@ -82,6 +82,10 @@ class State:
     returns: dict[str, int] = field(default_factory=dict)
     #: Task label → the runner whose run of it ended on a limit midway: the next run goes on with its work.
     cut: dict[str, str] = field(default_factory=dict)
+    #: Runner → how many of its runs in a row it broke (``activity.BREAK_WINDOW``): its rest grows with it.
+    runner_breaks: dict[str, int] = field(default_factory=dict)
+    #: Task label → how many of its runs in a row broke after their agent had begun to work.
+    task_breaks: dict[str, int] = field(default_factory=dict)
 
 
 def _record(value: dict | None) -> RunRecord | None:
@@ -97,7 +101,7 @@ def _runs(data: dict) -> list[RunRecord]:
 
 def _limits(data: dict) -> dict[str, LimitHit]:
     limits = {
-        provider: LimitHit(int(given["resets_at"]), given.get("window"))
+        provider: LimitHit(int(given["resets_at"]), given.get("window"), given.get("detail"))
         for provider, given in (data.get("limits") or {}).items() if provider in runners.PROVIDERS
     }
     if "limits" not in data and data.get("paused_until"):  # a state of an earlier version: Claude's limit only
@@ -120,6 +124,8 @@ def load_state(logs: Path) -> State:
                          for role, assignment in (data.get("assignments") or {}).items()},
             returns={label: int(times) for label, times in (data.get("returns") or {}).items()},
             cut=dict(data.get("cut") or {}),
+            runner_breaks={provider: int(times) for provider, times in (data.get("runner_breaks") or {}).items()},
+            task_breaks={label: int(times) for label, times in (data.get("task_breaks") or {}).items()},
         )
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return State()

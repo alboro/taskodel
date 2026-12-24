@@ -12,7 +12,9 @@ stopped or restarted. A task that did not change in its run is skipped until som
 changes it, also across restarts (``state.json``). A run that ran out of its runner's
 subscription is not the task's fault: the runner rests until its window resets, and the
 role plays on its preset of the other runner meanwhile. Nor is a run that could not reach
-its runner's API (no network, a server error): the runner rests ``OUTAGE_REST_SECONDS``. A role
+its runner's API (no network, a server error): the runner rests ``OUTAGE_REST_SECONDS``. Nor
+is a run its runner broke in any other words: the runner rests, longer after each break in a
+row, and the task stays in the queue. A role
 with a test gate has its run go on after its agent (``gate.py``): the tests, then the same
 agent session. Projects do not know of each other: each has its own logs folder, its own
 locks and its own daemon.
@@ -27,8 +29,8 @@ from collections.abc import Mapping, Sequence
 
 from . import activity, board_command, gate, queue, runners, say
 from .limits import (  # noqa: F401  (status and the tests find the limits here too)
-    OUTAGE_REST_SECONDS, RESUME_MARGIN_SECONDS, UNKNOWN_RESET_SECONDS, Availability, active_limits,
-    forget_reset_limits, limit_message, remember_limit, reset_time, selection, with_reset,
+    OUTAGE_REST_SECONDS, RESUME_MARGIN_SECONDS, UNKNOWN_RESET_SECONDS, Availability, active_limits, break_rest,
+    count_break, forget_reset_limits, limit_message, remember_limit, reset_time, selection, with_reset,
 )
 from .locks import DAEMON_LOCK, is_held, lane_lock, try_lock
 from .run import (  # noqa: F401  (the tests find a run's pieces here too)
@@ -78,6 +80,20 @@ def runnable_job(
 # ---------------------------------------------------------------- the loop
 
 
+def _hit(seen: activity.Activity | None, record: RunRecord, strategy: Strategy) -> activity.LimitHit | None:
+    """What ended the stage that is no fault of its task: a spent subscription, a lost connection, a break.
+
+    A break counts only against an agent that left its task as it was. One that did its work before the
+    runner's error goes on as if it had ended well (to the gate, if its role has one).
+    """
+    hit = seen.limit_hit if seen else None
+    if hit is not None and hit.is_break and (
+        record.stage != AGENT or strategy.fingerprint(record.task) != record.fingerprint
+    ):
+        return None
+    return hit
+
+
 def _ended(state: State, run: Run, stuck: dict[str, str], board: Board, strategy: Strategy,
            available: Availability, *, watched: bool = True) -> Run | None:
     """The current stage of *run* has ended: its next stage in the same run (``gate.py``), or ``None`` — the
@@ -86,7 +102,9 @@ def _ended(state: State, run: Run, stuck: dict[str, str], board: Board, strategy
     if record.stage == gate.GATE:
         return gate.gate_ended(state, run, stuck, board, strategy, available, watched)
     seen = run_activity(board.logs, record)
-    limited = with_reset(seen.limit_hit if seen else None)
+    limited = with_reset(_hit(seen, record, strategy), state.runner_breaks.get(record.provider, 0))
+    if record.stage == AGENT:
+        count_break(state, record.provider, limited)
     remember_limit(state, record.provider, limited)
     if record.stage != AGENT:
         return gate.session_ended(state, run, stuck, board, strategy, limited, watched)
