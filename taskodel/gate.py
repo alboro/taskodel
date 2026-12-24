@@ -149,10 +149,10 @@ def fix_prompt(record: RunRecord, code: int | None, tail: str) -> str:
 
 def green_prompt(board: Board, record: RunRecord) -> str:
     """What the agent hears when the gate is green: the state, and the action it opens — the push of the
-    board's branch. The rules of a board may quote the daemon in another language, so the words name the
-    action themselves."""
+    board's branch, where the role's rules have one. The rules of a board may quote the daemon in another
+    language, so the words name the action themselves; a board whose rules do not push is not told to."""
     return (f"The test gate is green: `{record.gate}` passed. Finish the task by your role's rules: "
-            f"push `{board.branch}` as they say.")
+            f"if they have you push after a green gate, push `{board.branch}` now.")
 
 
 def back_prompt(board: Board, role: Role, record: RunRecord, code: int | None, returns: int) -> str:

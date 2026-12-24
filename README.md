@@ -419,10 +419,11 @@ the gate has spoken.
    account), still holding the lane's lock: no other run of the lane meets the tests
    half way. The gate's output goes to `<run>.gate<N>.log`.
 3. Green: the same agent session (Claude's `--resume`, Codex's `exec resume`) is told
-   «The test gate is green: … Finish the task by your role's rules: push `<branch>` as they
-   say» and finishes the task. The words name the action themselves, the push of the
-   board's `branch`: the rules of a board may quote the daemon in another language. What
-   else finishing is, a commit before the push say, the rules say.
+   «The test gate is green: … Finish the task by your role's rules: if they have you push
+   after a green gate, push `<branch>` now» and finishes the task. The words name the
+   action themselves, the push of the board's `branch`: the rules of a board may quote the
+   daemon in another language. A board whose rules do not push is not told to. What else
+   finishing is, a commit before the push say, the rules say.
 4. Red: the same session gets the end of the output and the path of the whole of it, fixes
    what failed, and the gate runs again. A test of another task it leaves alone and says
    so. Two fixes at most. A session that has sent the task back itself (the fault is not

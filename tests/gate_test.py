@@ -76,7 +76,7 @@ def test_a_green_gate_is_told_to_the_same_session_which_finishes_the_task(gated,
     command, log = resumed[0]
     assert command[command.index("--resume") + 1] == "session-1"
     assert _prompts(resumed) == ["The test gate is green: `echo 12 passed` passed. Finish the task by your role's "
-                                 "rules: push `main` as they say."]
+                                 "rules: if they have you push after a green gate, push `main` now."]
     assert log == "run.green.jsonl"
     assert (project.logs / "run.gate1.log").read_text(encoding="utf-8") == "12 passed\n"
     saved = state.load_state(project.logs)
@@ -234,7 +234,8 @@ def test_codex_goes_on_with_the_session_its_log_names(gated, daemon, gate, state
     command, _ = resumed[0]
     assert command[command.index("resume"):] == [
         "resume", "thread-7",
-        "The test gate is green: `true` passed. Finish the task by your role's rules: push `main` as they say."]
+        "The test gate is green: `true` passed. Finish the task by your role's rules: if they have you push after "
+        "a green gate, push `main` now."]
     assert command[command.index("--model") + 1] == "gpt-6.2-astra"
 
 
