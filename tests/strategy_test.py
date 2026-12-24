@@ -78,7 +78,7 @@ def test_the_daemon_shows_and_runs_a_task_of_the_projects_strategy(project, sett
     lines = status.status_lines(board, made, settings.assignments(board), project.dir / "agent.plist")
     [task] = made.tasks("reviewer")
 
-    assert "Дальше по очереди: Review/Поменять подпись (раннер недоступен)" in lines
+    assert "Next in the queue: Review/Поменять подпись (the runner is not available)" in lines
     assert "`https://tracker.example/T-1`" in daemon.role_prompt(board.role("reviewer"), task, board.rules,
                                                                  made.locator(task))
 

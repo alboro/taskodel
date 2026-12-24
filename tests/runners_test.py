@@ -102,7 +102,7 @@ def test_claude_without_its_token_names_the_command_that_pins_it(runners, monkey
     ready = runners.check("claude", accounts)
 
     assert ready.access is None
-    assert ready.message.startswith("Claude: токен доски недоступен")
+    assert ready.message.startswith("Claude: the board's token is not available")
     assert _runs(ready.message, "pin")
 
 
@@ -139,7 +139,7 @@ def test_codex_uses_an_isolated_chatgpt_login_for_both_probe_and_launch(runners,
 
     command = runners.command(
         runners.Assignment("codex", "gpt-6.2-sol", "high"), ready.executable,
-        "Ты — реализатор. docs/tasks/3-code/300-a.md", "board 3-code 300",
+        "You play the role «реализатор». docs/tasks/3-code/300-a.md", "board 3-code 300",
     )
     assert command[:len(runners.codex_cli("/bin/codex"))] == runners.codex_cli("/bin/codex")
     assert "exec" in command
@@ -151,7 +151,7 @@ def test_codex_uses_an_isolated_chatgpt_login_for_both_probe_and_launch(runners,
     assert f"project_doc_max_bytes={runners.CODEX_PROJECT_DOC_MAX_BYTES}" in command
     assert command[command.index(f"project_doc_max_bytes={runners.CODEX_PROJECT_DOC_MAX_BYTES}") - 1] == "-c"
     assert runners.CODEX_PROJECT_DOC_MAX_BYTES >= 1 << 20
-    assert command[-1].startswith("Ты — реализатор.")
+    assert command[-1].startswith("You play the role «реализатор».")
 
 
 def test_a_recorded_assignment_keeps_its_standby(runners):
@@ -209,12 +209,13 @@ def test_a_claude_run_waits_an_hour_for_its_background_work(runners):
 def test_a_claude_session_gets_its_id_and_is_gone_on_with(runners):
     assignment = runners.Assignment("claude", "opus", "high")
 
-    started = runners.command(assignment, "/bin/claude", "Ты — ревьюер.", "board 4-review 300", "id-1")
-    resumed = runners.resume_command(assignment, "/bin/claude", "id-1", "Шлюз тестов зелёный.")
+    started = runners.command(assignment, "/bin/claude", "You play the role «ревьюер».", "board 4-review 300", "id-1")
+    resumed = runners.resume_command(assignment, "/bin/claude", "id-1", "The test gate is green.")
 
     assert started[started.index("--session-id") + 1] == "id-1"
-    assert "--session-id" not in runners.command(assignment, "/bin/claude", "Ты — ревьюер.", "board 4-review 300")
-    assert resumed[resumed.index("-p") + 1] == "Шлюз тестов зелёный."
+    assert "--session-id" not in runners.command(assignment, "/bin/claude", "You play the role «ревьюер».",
+                                                 "board 4-review 300")
+    assert resumed[resumed.index("-p") + 1] == "The test gate is green."
     assert resumed[resumed.index("--resume") + 1] == "id-1"
     for flag, value in (("--model", "opus"), ("--effort", "high"), ("--permission-mode", "auto")):
         assert resumed[resumed.index(flag) + 1] == value
@@ -222,10 +223,10 @@ def test_a_claude_session_gets_its_id_and_is_gone_on_with(runners):
 
 def test_a_codex_session_is_gone_on_with_by_its_id(runners):
     resumed = runners.resume_command(runners.Assignment("codex", "gpt-6.2-sol", "high"), "/bin/codex", "thread-7",
-                                     "Шлюз тестов зелёный.")
+                                     "The test gate is green.")
 
     assert resumed[:len(runners.codex_cli("/bin/codex"))] == runners.codex_cli("/bin/codex")
     # The options of ``exec`` stand before its ``resume``.
     assert resumed.index("--approve-for-me") < resumed.index("--json") < resumed.index("resume")
-    assert resumed[resumed.index("resume"):] == ["resume", "thread-7", "Шлюз тестов зелёный."]
+    assert resumed[resumed.index("resume"):] == ["resume", "thread-7", "The test gate is green."]
     assert resumed[resumed.index("--model") + 1] == "gpt-6.2-sol"

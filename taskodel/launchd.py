@@ -38,7 +38,7 @@ def launch_agent(
         "WorkingDirectory": str(board.project_dir),
         "EnvironmentVariables": {"PATH": path_env, "HOME": str(home), "PYTHONIOENCODING": "utf-8"},
         "RunAtLoad": True,
-        # Back after a crash; a clean stop (SIGTERM, «уже запущен») stays stopped.
+        # Back after a crash; a clean stop (SIGTERM, «already running») stays stopped.
         "KeepAlive": {"SuccessfulExit": False},
         # A run lives in its own session: launchd must not take it down with the daemon.
         "AbandonProcessGroup": True,
@@ -56,7 +56,7 @@ def start(
 ) -> int:
     logs = board.logs
     if is_held(logs, DAEMON_LOCK) and not agent.exists():
-        say(f"демон уже запущен в терминале (pid {load_state(logs).daemon_pid}): сначала остановите его там")
+        say(f"the daemon is already running in a terminal (pid {load_state(logs).daemon_pid}): stop it there first")
         return 1
     logs.mkdir(parents=True, exist_ok=True)
     agent.parent.mkdir(parents=True, exist_ok=True)
@@ -74,7 +74,7 @@ def start(
     if done.returncode != 0:
         say(f"launchctl bootstrap: {done.stderr.strip()}")
         return 1
-    say(f"демон включён: launchd держит его запущенным; журнал демона {logs / 'daemon.log'}")
+    say(f"the daemon is on: launchd keeps it running; the daemon's log {logs / 'daemon.log'}")
     return 0
 
 
@@ -88,6 +88,6 @@ def stop(board: Board, agent: Path) -> int:
         except ProcessLookupError:
             pass
     held = len(held_lanes(board, load_state(board.logs).runs))
-    busy = "; начатый прогон доработает" if held == 1 else "; начатые прогоны доработают" if held else ""
-    say(f"демон остановлен и выключен до start{busy}")
+    busy = "; the started run finishes" if held == 1 else "; the started runs finish" if held else ""
+    say(f"the daemon is stopped and off until start{busy}")
     return 0

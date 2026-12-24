@@ -15,10 +15,15 @@ The code was written by agents under the owner's direction: honest vibe code. It
 to stay plain and readable from the outside: Python's standard library, no
 dependencies, modules under four hundred lines.
 
-**Language.** For now Taskodel speaks Russian: the short prompt it gives an agent and
-the output of its commands. What it reads from a task is no phrase of any language: the
-four English keys of the task's header (see «The folders strategy»). The example rules in
-`examples/rules.md` are in Russian to match.
+**Language.** Taskodel speaks English, and English only: the output of its commands,
+the daemon's log, the errors of the settings, the short prompt it gives an agent and what
+it tells the agent after the test gate. The words of a project stay the project's own, in
+whatever language it writes: the titles of its roles and the names of its sections come
+from its `taskodel.ini` and go into Taskodel's words as they are, and its rules and its
+tasks are its files. Taskodel does not tell an agent which language to answer in: the
+rules of the board do. What Taskodel reads from a task is no phrase of any language: the
+four keys of the task's header (see «The folders strategy»). The example rules in
+`examples/rules.md` are an example: a project writes its own, in its own language.
 
 ## Requirements
 
@@ -112,7 +117,7 @@ the name of the place where a secret lives.
 | `strategy` | where the tasks come from: `folders`, or the path of the project's own `.py` file from the project's root | no, `folders` by default |
 | `rules` | the rules files a run reads, comma-separated, from the project's root | yes |
 | `logs` | run logs, the daemon's state and its locks; from the project's root, `~` is expanded | yes |
-| `branch` | the branch on which `status` counts unpushed commits | yes |
+| `branch` | the branch on which `status` counts unpushed commits, and the one an agent is told to push once its role's gate is green | yes |
 | `remote` | the remote for the same | yes |
 
 ### `[accounts]`
@@ -135,9 +140,9 @@ lowercase Latin letter followed by letters, digits and `_`; the board's words
 
 | Key | Meaning | Required |
 |---|---|---|
-| `title` | the role's name: what the daemon calls the role to the agent; with the role's number it makes the heading of the role's section in the rules, such as «2. Планировщик» | yes |
+| `title` | the role's name: what the daemon calls the role to the agent; with the role's number it makes the heading of the role's section in the rules, such as «2. Planner»; in the project's language, Taskodel says it as it is written | yes |
 | `deps_reached` | where the tasks a task names in `depends_on` must already be for the role to take it: a role key (that role or a later one) or `done`; no key, no dependency check | no |
-| `needs_section` | the section without which the role does not take a task: its heading without `## ` (`Технический план` stands for the section `## Технический план`) | no |
+| `needs_section` | the section without which the role does not take a task: its heading without `## ` (`Technical plan` stands for the section `## Technical plan`) | no |
 | `lane` | the role's lane: the roles of one lane run one at a time, the lanes side by side (see «Lanes» below). A lowercase Latin letter followed by letters, digits and `_`; only for a role the daemon plays | no, the common lane `main` |
 | `default` | the default preset; present exactly when there are presets | if there are `preset.*` keys |
 | `preset.<name>` | a preset: `<runner> <model> <effort>`, where the runner is `claude` or `codex`. A role without presets is played by a person: the daemon never runs it. A preset on the other runner stands by (see «Limits and the standby preset» below) | no |
@@ -211,8 +216,8 @@ The header is read strictly: these four keys, each on a line of its own as
 `key: value`, and these forms of their values. They are a small part of YAML, read
 without a YAML library. An unknown key (a typo: `depend_on`), another form of a value, a
 header without `depends_on` or one that is not closed stops the task: nobody takes it,
-and `status` names the file, the line and what is wrong («Ошибка в шапке, задачу не
-берут»). A slip never passes for «no dependencies».
+and `status` names the file, the line and what is wrong («Error in the header, the task
+is not taken»). A slip never passes for «no dependencies».
 
 A raw task may have no header: it is taken as it is and has no properties. With a
 header it is read like any other task.
@@ -253,8 +258,9 @@ the backlog, of each role's folder, of the finished tasks and their subfolders.
 
 While a board is being moved, a numbered task file that has no header yet is still read
 by its old lines (a role in «Модель» by its title or its key), and `status` lists such
-tasks under «Старая шапка». This bridge is temporary: it goes once the boards are
-moved.
+tasks under «Old header». This bridge is temporary: it goes once the boards are moved.
+What `migrate` says is English; the old lines it looks for and the three beginnings it
+writes into a task file are Russian, the language of the boards that had those lines.
 
 ## A project's own strategy
 
@@ -333,21 +339,21 @@ while `taskodel.ini` stays the same.
   runner's reset. Codex's own session logs (`<codex_home>/sessions`) are read too: when
   the newest session that saw Codex's windows found one used up, Codex rests until it
   resets, before any run. `state.json` keeps each runner's reset; `status` shows both
-  («Лимиты»), how much of Codex's windows its last session saw spent, and where a waiting
+  («Limits»), how much of Codex's windows its last session saw spent, and where a waiting
   task goes.
 - **Lost connection.** A run that could not reach its runner's API does not mark its task
   either: Claude's final `result` with `terminal_reason: api_error` and no HTTP status or
   a 5xx one (no network, DNS, a server error), or Codex's failed turn on a dropped stream,
   a DNS error or a 5xx answer. The runner rests for five minutes, the same way as after a
   limit: the task stays in the queue and the role plays on its standby preset meanwhile;
-  `status` shows «нет связи до …».
+  `status` shows «no connection until …».
 - **A run its runner broke.** Whatever else a runner says when it ends a run with an error
   — Codex's failed turn in words no list knows («workspace routing discovery failed»),
   Claude's `result` with `is_error` (a 4xx answer, a bad token) — the task is not to blame
   and is not marked, as long as the run left it as it was. The runner rests five minutes,
   twice as long after each break in a row and an hour at most, so a runner that fails every
   time is tried about once an hour; the role plays on its standby preset meanwhile.
-  `status` shows «прогон оборвался, пробую снова после …» with the runner's words. A break
+  `status` shows «the run broke, trying again after …» with the runner's words. A break
   before the agent did anything costs nothing and is never held against the task. A task
   whose runs broke three times in a row after their agent had begun to work is skipped
   until somebody changes it: work costs money. An agent that moved its task before the
@@ -356,8 +362,8 @@ while `taskodel.ini` stays the same.
   turn: Claude Code wakes it when they finish, but in `-p` it waits only ten minutes, then
   stops them and ends the run with the task half done. A run waits an hour instead
   (`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`; a value in the daemon's own environment wins,
-  `0` waits without end). A run that was cut short all the same is told as «оборван» in
-  the daemon's log and in `status`, whatever its exit code.
+  `0` waits without end). A run that was cut short all the same is told as «cut short»
+  in the daemon's log and in `status`, whatever its exit code.
 - **A task's own model.** A person may give one task a stronger or a cheaper model with
   `models` in its header (`models: {reviewer: fable}`); add the preset to the role first
   (`preset.fable = claude <model> high`, the default stays). The daemon reads the header
@@ -365,8 +371,8 @@ while `taskodel.ini` stays the same.
   the task waits for it and does not go to the standby preset or through the quota
   switch, while the role's other tasks go on. The key wins over `--<role> <preset>`. An
   unknown role or preset stops the task instead of running it on the default. `status`
-  lists such tasks under «Своя модель у задач», with what each preset stands for or what
-  is wrong with the key.
+  lists such tasks under «Tasks with a model of their own», with what each preset stands
+  for or what is wrong with the key.
 - **The quota switch.** For a role with `quota_switch_to` and `quota_below`, `week_below`
   or both, while both runners can play, a short request to Claude comes first: if less
   than `quota_below` is left of the five-hour window, or less than `week_below` of the
@@ -375,8 +381,8 @@ while `taskodel.ini` stays the same.
 - **A run cut short goes on.** A run whose agent did some work and then ended on a limit or
   a lost connection leaves its changes in the working tree. The task's next run, on
   whichever runner, is told so: read what the task says and `git diff` of its files, and go
-  on instead of beginning anew. `status` lists such tasks («Продолжат работу оборванного
-  прогона»); the note goes once the task has a run that ends as usual.
+  on instead of beginning anew. `status` lists such tasks («Will go on with a run cut
+  short»); the note goes once the task has a run that ends as usual.
 - **A runner that is not available** (no token, no Codex sign-in, no CLI): a role plays
   on its standby preset, or waits while the other runners' tasks go on; `status` gives
   the reason.
@@ -413,8 +419,10 @@ the gate has spoken.
    account), still holding the lane's lock: no other run of the lane meets the tests
    half way. The gate's output goes to `<run>.gate<N>.log`.
 3. Green: the same agent session (Claude's `--resume`, Codex's `exec resume`) is told
-   «Шлюз тестов зелёный … Заверши задачу по правилам своей роли» and finishes the task:
-   what finishing is, a commit or a push, its rules say.
+   «The test gate is green: … Finish the task by your role's rules: push `<branch>` as they
+   say» and finishes the task. The words name the action themselves, the push of the
+   board's `branch`: the rules of a board may quote the daemon in another language. What
+   else finishing is, a commit before the push say, the rules say.
 4. Red: the same session gets the end of the output and the path of the whole of it, fixes
    what failed, and the gate runs again. A test of another task it leaves alone and says
    so. Two fixes at most. A session that has sent the task back itself (the fault is not
@@ -426,15 +434,15 @@ the gate has spoken.
    elsewhere (to an earlier role with a question, say) stays where it is. Sending back is one way among others for a
    task to travel back: a task may go back and forth more than once, and the ping-pong
    often improves the code, so the gate sets no limit; it tells the agent how many times
-   the task has come back («Шлюз возвращает эту задачу уже 2-й раз»), and the project's
-   rules say when that is enough to ask the owner.
+   the task has come back («This is the 2nd time the gate sends this task back»), and the
+   project's rules say when that is enough to ask the owner.
 
 A session that cannot go on, because its runner is spent or not ready, its id is unknown,
 or it ended on a limit, leaves its task to a fresh run of its own role: the daemon puts
 the task back into that role's place. A daemon stopped in the middle of a gate goes on
 with it when it starts again: the gate writes its exit code to a file. `status` shows
-what a run is at («шлюз тестов», «починка после шлюза», «завершение после шлюза»,
-«возврат после шлюза») and the tasks the gate has sent back, with how many times.
+what a run is at («test gate», «fix after the gate», «finishing after the gate»,
+«sending back after the gate») and the tasks the gate has sent back, with how many times.
 
 ## Porting to another language
 

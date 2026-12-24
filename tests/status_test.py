@@ -43,19 +43,19 @@ def test_status_names_the_run_its_last_step_and_what_comes_next(project, daemon,
     finally:
         daemon.os.close(board_lock)
 
-    assert lines[0] == "Доска: demo"
-    assert lines[1] == "Демон: не запущен"
-    assert lines[2] == "launchd: выключен"
-    assert lines[3].startswith("Claude: токен доски недоступен")
-    assert lines[4].startswith("Codex: нужен вход в ChatGPT для доски")
-    assert ("Роли: ревьюер — claude opus/high (запасной — codex gpt-6.2-astra/high), реализатор — claude sonnet/high "
-            "(запасной — codex gpt-6.2-sol/high, он же при остатке за 5 ч < 20 %), "
-            "планировщик — claude opus/xhigh (запасной — codex gpt-6.2-astra/xhigh)") in lines
-    assert "Лимиты: Claude — не исчерпан, Codex — не исчерпан" in lines
-    assert any(line.startswith("Прогон: 4-review, задача 287 (claude opus/xhigh), идёт 0 мин") for line in lines)
-    assert "  вызовов инструментов: 1; последний — Bash: Read the task's diff" in lines
-    assert "Дальше по очереди: 2-plan/204-a.md (раннер недоступен)" in lines
-    assert "Ждут владельца: нет" in lines
+    assert lines[0] == "Board: demo"
+    assert lines[1] == "Daemon: not running"
+    assert lines[2] == "launchd: off"
+    assert lines[3].startswith("Claude: the board's token is not available")
+    assert lines[4].startswith("Codex: the board needs a sign-in to ChatGPT")
+    assert ("Roles: ревьюер — claude opus/high (standby — codex gpt-6.2-astra/high), реализатор — claude sonnet/high "
+            "(standby — codex gpt-6.2-sol/high, also when the 5-hour window has < 20 % left), "
+            "планировщик — claude opus/xhigh (standby — codex gpt-6.2-astra/xhigh)") in lines
+    assert "Limits: Claude — not spent, Codex — not spent" in lines
+    assert any(line.startswith("Run: 4-review, task 287 (claude opus/xhigh), going for 0 min") for line in lines)
+    assert "  tool calls: 1; the last — Bash: Read the task's diff" in lines
+    assert "Next in the queue: 2-plan/204-a.md (the runner is not available)" in lines
+    assert "Waiting for the owner: none" in lines
 
 
 def test_a_lane_held_by_a_run_the_daemon_did_not_record_is_named(project, daemon, locks, settings, status):
@@ -65,8 +65,8 @@ def test_a_lane_held_by_a_run_the_daemon_did_not_record_is_named(project, daemon
     finally:
         daemon.os.close(held)
 
-    assert [line for line in lines if line.startswith("Прогон: ")] == [
-        "Прогон: полоса plan занята, но демон не записал чем",
+    assert [line for line in lines if line.startswith("Run: ")] == [
+        "Run: the lane plan is busy, but the daemon did not record with what",
     ]
 
 
@@ -81,7 +81,7 @@ def test_status_lists_the_tasks_waiting_for_the_owner_in_every_role(project, set
 
     lines = _lines(project, settings, status)
 
-    at = lines.index("Ждут владельца: 2")
+    at = lines.index("Waiting for the owner: 2")
     assert lines[at + 1] == "  1-spec/290-a.md — какие правила первыми."
     assert lines[at + 2].startswith("  3-code/297-b.md — этап 4 — перенос данных на рабочий сервер")
     assert lines[at + 2].endswith("…")
@@ -99,17 +99,25 @@ def test_status_tells_what_each_blocked_task_waits_for(project, settings, status
 
     lines = _lines(project, settings, status)
 
-    at = lines.index("Заблокированы другими задачами: 2")
-    assert lines[at + 1] == "  3-code/300-d.md — реализатор ждёт закрытия: 257 (ревьюер), 150 (бэклог), 999 (нет на доске)"
-    assert lines[at + 2] == "  2-plan/301-c.md — планировщик ждёт, пока до роли «реализатор» дойдёт: 290 (спецификатор)"
-    assert lines[at + 3].startswith("Ждут владельца: 1")
+    at = lines.index("Blocked by other tasks: 2")
+    assert lines[at + 1] == ("  3-code/300-d.md — реализатор waits until these are done: 257 (ревьюер), 150 (backlog), "
+                             "999 (not on the board)")
+    assert lines[at + 2] == ("  2-plan/301-c.md — планировщик waits until these reach the role «реализатор»: "
+                             "290 (спецификатор)")
+    assert lines[at + 3].startswith("Waiting for the owner: 1")
+
+
+def test_status_counts_the_times_the_gate_has_sent_a_task_back(project, state, settings, status):
+    state.save_state(project.logs, state.State(returns={"300": 1, "301": 2, "302": 11}))
+
+    assert "Sent back by the test gate: 300 (1 time), 301 (2 times), 302 (11 times)" in _lines(project, settings, status)
 
 
 def test_a_board_with_nothing_blocked_says_so(project, settings, status):
     project.task("3-code", "300-a.md", "**Зависит от:** 100.", plan=True)
     project.task("5-done", "100-b.md")
 
-    assert "Заблокированы другими задачами: нет" in _lines(project, settings, status)
+    assert "Blocked by other tasks: none" in _lines(project, settings, status)
 
 
 def test_status_tells_a_run_that_ended_while_the_daemon_was_off(project, state, settings, status):
@@ -123,9 +131,9 @@ def test_status_tells_a_run_that_ended_while_the_daemon_was_off(project, state, 
 
     lines = _lines(project, settings, status)
 
-    assert "Прогон: нет" in lines
-    assert ("Прошлый прогон: 2-plan, задача 204 (claude opus/xhigh), "
-            "закончен пока демон был выключен, задача сдвинулась, по ценам API ≈ $4.00") in lines
+    assert "Run: none" in lines
+    assert ("Last run: 2-plan, task 204 (claude opus/xhigh), "
+            "ended while the daemon was off, the task moved, at API prices ≈ $4.00") in lines
 
 
 def test_a_task_unchanged_since_a_run_the_daemon_did_not_see_end_did_not_move(project, state, settings, status):
@@ -137,7 +145,7 @@ def test_a_task_unchanged_since_a_run_the_daemon_did_not_see_end_did_not_move(pr
 
     lines = _lines(project, settings, status)
 
-    assert any(line.startswith("Прошлый прогон: 2-plan, задача 204") and line.endswith("задача не сдвинулась")
+    assert any(line.startswith("Last run: 2-plan, task 204") and line.endswith("the task did not move")
                for line in lines)
 
 
@@ -155,9 +163,9 @@ def test_status_tells_the_subscription_use_and_the_price_only_as_an_estimate(pro
 
     lines = _lines(project, settings, status)
 
-    assert any(line.endswith(", задача сдвинулась, по ценам API ≈ $3.64") for line in lines)
-    assert any(line.startswith("Подписка Claude: за 5 часов израсходовано 10 % (сброс ")
-               and "за неделю израсходовано 9 %" in line
+    assert any(line.endswith(", the task moved, at API prices ≈ $3.64") for line in lines)
+    assert any(line.startswith("Claude subscription: 5 hours — 10 % spent (resets ")
+               and "week — 9 % spent" in line
                for line in lines)
 
 
@@ -167,14 +175,14 @@ def test_status_tells_each_runner_s_limit_and_where_the_next_tasks_go(project, d
     project.task("4-review", "287-b.md")
     project.task("3-code", "300-c.md", plan=True)
     monkeypatch.setattr(runners, "check", lambda provider, accounts, identify=False:
-                        runners.Readiness(f"{provider}: готов", runners.Access(provider, {})))
+                        runners.Readiness(f"{provider}: ready", runners.Access(provider, {})))
     claude = activity.LimitHit(int(daemon.time.time()) + 3600, "five_hour")
     state.save_state(project.logs, state.State(limits={"claude": claude}))
 
     lines = _lines(project, settings, status, settings.assignments(project.board(), {"realizator": "codex"}))
 
-    assert f"Лимиты: Claude — исчерпан до {daemon.reset_time(claude)}, Codex — не исчерпан" in lines
-    assert "Дальше по очереди: 4-review/287-b.md (пойдёт на Codex), 3-code/300-c.md" in lines
+    assert f"Limits: Claude — spent until {daemon.reset_time(claude)}, Codex — not spent" in lines
+    assert "Next in the queue: 4-review/287-b.md (goes to Codex), 3-code/300-c.md" in lines
 
 
 # A limit the daemon has learned and that has reset since is not shown.
@@ -182,7 +190,7 @@ def test_a_limit_that_has_reset_is_not_shown(project, daemon, state, settings, s
     gone = activity.LimitHit(int(daemon.time.time()) - daemon.RESUME_MARGIN_SECONDS - 1, None)
     state.save_state(project.logs, state.State(limits={"codex": gone}))
 
-    assert "Лимиты: Claude — не исчерпан, Codex — не исчерпан" in _lines(project, settings, status)
+    assert "Limits: Claude — not spent, Codex — not spent" in _lines(project, settings, status)
 
 
 # The state file of a daemon of an earlier version had Claude's limit alone.
@@ -197,7 +205,7 @@ def test_an_earlier_state_file_s_claude_pause_is_claude_s_limit(project, daemon,
     }), encoding="utf-8")
 
     assert state.load_state(project.logs).limits == {"claude": activity.LimitHit(resets_at, "five_hour")}
-    assert any(line.startswith("Лимиты: Claude — исчерпан до ") for line in _lines(project, settings, status))
+    assert any(line.startswith("Limits: Claude — spent until ") for line in _lines(project, settings, status))
 
 
 def test_status_tells_codex_use_from_its_own_session_log(project, daemon, settings, status, home):
@@ -212,8 +220,8 @@ def test_status_tells_codex_use_from_its_own_session_log(project, daemon, settin
     lines = _lines(project, settings, status)
 
     seen = datetime.fromisoformat("2026-12-15T00:46:37.428+00:00").astimezone()
-    assert (f"Подписка Codex (по сессии {seen:%d.%m %H:%M}): за 5 часов израсходовано 14 % "
-            f"(сброс {datetime.fromtimestamp(soon):%d.%m %H:%M})") in lines
+    assert (f"Codex subscription (as of its session {seen:%d.%m %H:%M}): 5 hours — 14 % spent "
+            f"(resets {datetime.fromtimestamp(soon):%d.%m %H:%M})") in lines
 
 
 def test_status_shows_the_active_assignment_instead_of_the_default(project, daemon, state, settings, status):
@@ -231,7 +239,7 @@ def test_status_shows_the_active_assignment_instead_of_the_default(project, daem
 def test_skipped_tasks_are_named_by_their_place_in_the_project(project, state, settings, status):
     state.save_state(project.logs, state.State(stuck={"docs/tasks/4-review/287-b.md": "x"}))
 
-    assert "Пропущена, пока файл не изменится: docs/tasks/4-review/287-b.md" in _lines(project, settings, status)
+    assert "Skipped until its file changes: docs/tasks/4-review/287-b.md" in _lines(project, settings, status)
 
 
 # A project whose roles never play on Codex hears nothing of it.
@@ -241,10 +249,10 @@ def test_a_board_without_codex_says_nothing_of_codex(project, settings, status):
 
     lines = _lines(project, settings, status)
 
-    assert lines[0] == "Доска: site"
+    assert lines[0] == "Board: site"
     assert not any("codex" in line.lower() for line in lines)
-    assert "Роли: исполнитель — claude opus/high" in lines
-    assert "Дальше по очереди: tasks/12-x.md (раннер недоступен)" in lines
+    assert "Roles: исполнитель — claude opus/high" in lines
+    assert "Next in the queue: tasks/12-x.md (the runner is not available)" in lines
 
 
 def test_unpushed_commits_of_the_board_branch(project, settings, status, monkeypatch):
@@ -260,21 +268,23 @@ def test_unpushed_commits_of_the_board_branch(project, settings, status, monkeyp
 
     assert status.unpushed(project.dir, "upstream", "trunk") == 2
     assert calls == [(["git", "rev-list", "--count", "upstream/trunk..trunk"], project.dir)]
-    assert "Не запушено коммитов в trunk: 2" in _lines(project, settings, status)
+    assert "Unpushed commits on trunk: 2" in _lines(project, settings, status)
 
 
 def test_on_a_terminal_the_run_and_the_owner_labels_are_coloured_and_the_others_bold(status):
-    lines = ["Доска: site", "Прогон: 4-review, задача 287", "  последние слова: «готово»",
-             "Лимит подписки Claude кончился — её очередь ждёт до 11.12 19:20", "Ждут владельца: 2"]
+    lines = ["Board: site", "Run: 4-review, task 287", "  last words: «готово»",
+             "The limit of the Claude subscription ran out — its queue waits until 11.12 19:20",
+             "Waiting for the owner: 2"]
 
     assert status.painted(lines) == [
-        f"{status.LABEL}Доска:{status.PLAIN} site",
-        f"{status.RUN_LABEL}Прогон:{status.PLAIN} 4-review, задача 287",
-        "  последние слова: «готово»",
-        "Лимит подписки Claude кончился — её очередь ждёт до 11.12 19:20",
-        f"{status.OWNER_LABEL}Ждут владельца:{status.PLAIN} 2",
+        f"{status.LABEL}Board:{status.PLAIN} site",
+        f"{status.RUN_LABEL}Run:{status.PLAIN} 4-review, task 287",
+        "  last words: «готово»",
+        "The limit of the Claude subscription ran out — its queue waits until 11.12 19:20",
+        f"{status.OWNER_LABEL}Waiting for the owner:{status.PLAIN} 2",
     ]
-    assert status.painted(["Ждут владельца: нет"]) == [f"{status.LABEL}Ждут владельца:{status.PLAIN} нет"]
+    assert status.painted(["Waiting for the owner: none"]) == [
+        f"{status.LABEL}Waiting for the owner:{status.PLAIN} none"]
 
 
 def test_status_names_a_task_whose_model_cannot_be_played(project, settings, status):
@@ -283,15 +293,15 @@ def test_status_names_a_task_whose_model_cannot_be_played(project, settings, sta
 
     lines = _lines(project, settings, status)
 
-    at = lines.index("Своя модель у задач: 1")
-    assert lines[at + 1] == ("  1-spec/290-a.md — ОШИБКА в строке «Модель», задачу не берут: "
-                             "у роли «ревьюер» нет пресета «fabel», есть: opus, fable, codex")
+    at = lines.index("Tasks with a model of their own: 1")
+    assert lines[at + 1] == ("  1-spec/290-a.md — ERROR in the «Модель» line, the task is not taken: "
+                             "the role «ревьюер» has no preset «fabel», there are: opus, fable, codex")
 
 
 def test_a_board_whose_tasks_name_no_model_says_nothing_of_it(project, settings, status):
     project.task("4-review", "287-a.md", "**Зависит от:** —")
 
-    assert not any(line.startswith("Своя модель") for line in _lines(project, settings, status))
+    assert not any(line.startswith("Tasks with a model of their own") for line in _lines(project, settings, status))
 
 
 # A typo in a key must not pass in silence: nobody takes the task, and status tells the file, the line
@@ -303,12 +313,12 @@ def test_status_names_the_file_and_the_line_of_a_slip_in_a_header(project, setti
 
     lines = _lines(project, settings, status)
 
-    at = lines.index("Ошибка в шапке, задачу не берут: 2")
-    assert lines[at + 1].startswith("  1-spec/290-b.md — строка 3: waits_for_owner — ")
-    assert lines[at + 2] == ("  4-review/287-a.md — строка 2: неизвестный ключ «depend_on», есть: depends_on, "
+    at = lines.index("Error in the header, the task is not taken: 2")
+    assert lines[at + 1].startswith("  1-spec/290-b.md — line 3: waits_for_owner — ")
+    assert lines[at + 2] == ("  4-review/287-a.md — line 2: unknown key «depend_on», there are: depends_on, "
                              "waits_for_owner, priority, models")
-    assert "Дальше по очереди: 4-review/288-c.md (раннер недоступен)" in lines
-    assert "Ждут владельца: нет" in lines
+    assert "Next in the queue: 4-review/288-c.md (the runner is not available)" in lines
+    assert "Waiting for the owner: none" in lines
 
 
 def test_a_board_whose_headers_are_right_says_nothing_of_slips_or_old_headers(project, settings, status):
@@ -318,11 +328,11 @@ def test_a_board_whose_headers_are_right_says_nothing_of_slips_or_old_headers(pr
 
     lines = _lines(project, settings, status)
 
-    assert not any(line.startswith(("Ошибка в шапке", "Старая шапка")) for line in lines)
-    assert "Дальше по очереди: 4-review/label.md (раннер недоступен)" in lines
-    at = lines.index("Заблокированы другими задачами: 1")
-    assert lines[at + 1] == "  3-code/300-b.md — реализатор ждёт закрытия: 287 (ревьюер)"
-    assert lines[at + 2:at + 4] == ["Ждут владельца: 1", "  4-review/287-a.md — выкат"]
+    assert not any(line.startswith(("Error in the header", "Old header")) for line in lines)
+    assert "Next in the queue: 4-review/label.md (the runner is not available)" in lines
+    at = lines.index("Blocked by other tasks: 1")
+    assert lines[at + 1] == "  3-code/300-b.md — реализатор waits until these are done: 287 (ревьюер)"
+    assert lines[at + 2:at + 4] == ["Waiting for the owner: 1", "  4-review/287-a.md — выкат"]
 
 
 # The bridge: a numbered file without a header is still read by its old lines, and status says which
@@ -336,12 +346,13 @@ def test_status_names_the_tasks_that_still_have_the_old_header(project, settings
 
     lines = _lines(project, settings, status)
 
-    at = lines.index(f"Старая шапка: 3 (перенос — {status.board_command('migrate')})")
+    at = lines.index(f"Old header: 3 (to move them — {status.board_command('migrate')})")
     assert lines[at + 1:at + 3] == ["  1-spec: 290", "  3-code: 297, 300"]
     assert not lines[at + 3].startswith("  ")
     # Read as before: the old lines still hold the tasks back.
-    assert "Дальше по очереди: 3-code/300-b.md (раннер недоступен), 3-code/301-d.md (раннер недоступен)" in lines
-    assert "  3-code/297-c.md — реализатор ждёт закрытия: 290 (спецификатор)" in lines
+    assert ("Next in the queue: 3-code/300-b.md (the runner is not available), "
+            "3-code/301-d.md (the runner is not available)") in lines
+    assert "  3-code/297-c.md — реализатор waits until these are done: 290 (спецификатор)" in lines
     assert "  1-spec/290-a.md — ответ." in lines
 
 
@@ -352,7 +363,7 @@ def test_status_names_a_header_whose_model_cannot_be_played(project, settings, s
 
     lines = _lines(project, settings, status)
 
-    at = lines.index("Своя модель у задач: 2")
-    assert lines[at + 1] == ("  1-spec/290-a.md — ОШИБКА в models, задачу не берут: "
-                             "у роли «ревьюер» нет пресета «fabel», есть: opus, fable, codex")
+    at = lines.index("Tasks with a model of their own: 2")
+    assert lines[at + 1] == ("  1-spec/290-a.md — ERROR in models, the task is not taken: "
+                             "the role «ревьюер» has no preset «fabel», there are: opus, fable, codex")
     assert lines[at + 2] == "  4-review/375-b.md — ревьюер: fable (claude claude-fable-5-2/high)"

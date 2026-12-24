@@ -27,26 +27,26 @@ def no_launchctl(launchd, monkeypatch):
 def test_status_tells_the_board_of_the_project(project, cli, capsys):
     assert cli.main(["status", "--project", str(project.dir)]) == 0
 
-    assert capsys.readouterr().out.splitlines()[0] == "Доска: demo"
+    assert capsys.readouterr().out.splitlines()[0] == "Board: demo"
 
 
 def test_the_project_is_the_working_folder_by_default(project, cli, capsys, monkeypatch):
     monkeypatch.chdir(project.dir)
 
     assert cli.main(["status"]) == 0
-    assert capsys.readouterr().out.startswith("Доска: demo\n")
+    assert capsys.readouterr().out.startswith("Board: demo\n")
 
 
 def test_a_broken_settings_file_stops_every_command(project, cli, capsys):
     project.write_ini("[board]\nproject = demo\n")
 
     assert cli.main(["status", "--project", str(project.dir)]) == 1
-    assert capsys.readouterr().err.startswith("Доска: ")
+    assert capsys.readouterr().err.startswith("Board: ")
 
 
 def test_an_unknown_preset_names_the_choices(project, cli, capsys):
     assert cli.main(["status", "--project", str(project.dir), "--realizator=x"]) == 1
-    assert "realizator — доступны sonnet, codex, получено 'x'" in capsys.readouterr().err
+    assert "realizator — available: sonnet, codex, got 'x'" in capsys.readouterr().err
 
 
 def test_a_role_a_person_plays_has_no_preset_flag(project, cli):
@@ -58,7 +58,7 @@ def test_a_role_may_be_called_command(project, cli, capsys):
     project.write_ini(DEMO_INI.replace("[role.reviewer]", "[role.command]").replace("reviewer = ", "command = "))
 
     assert cli.main(["check", "--project", str(project.dir), "--command=codex"]) == 0
-    assert capsys.readouterr().out == "Настройка доски: всё на месте\n"
+    assert capsys.readouterr().out == "Board settings: everything is in place\n"
 
 
 def test_help_needs_no_settings(cli, tmp_path, capsys):

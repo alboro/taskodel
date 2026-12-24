@@ -125,7 +125,7 @@ def test_the_standby_is_the_first_preset_of_the_other_runner_and_none_without_on
 
 
 def test_an_unknown_preset_names_the_choices(project, settings):
-    with pytest.raises(settings.SettingsError, match="realizator — доступны sonnet, codex, получено 'x'"):
+    with pytest.raises(settings.SettingsError, match="realizator — available: sonnet, codex, got 'x'"):
         settings.assignments(project.board(), {"realizator": "x"})
 
 

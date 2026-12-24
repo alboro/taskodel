@@ -61,7 +61,7 @@ def reset_time(hit: activity.LimitHit) -> str:
 
 def break_words(hit: activity.LimitHit) -> str:
     """What the runner said when it broke the run."""
-    return hit.detail or "причину раннер не назвал"
+    return hit.detail or "the runner gave no reason"
 
 
 def count_break(state: State, provider: str, hit: activity.LimitHit | None) -> None:
@@ -76,10 +76,10 @@ def count_break(state: State, provider: str, hit: activity.LimitHit | None) -> N
 def limit_message(provider: str, hit: activity.LimitHit) -> str:
     name = runners.NAMES.get(provider, provider)
     if hit.is_outage:
-        return f"нет связи с {name}, следующая попытка после {reset_time(hit)}"
+        return f"no connection to {name}, the next try after {reset_time(hit)}"
     if hit.is_break:
-        return f"прогон {name} оборвался ({break_words(hit)}), следующая попытка после {reset_time(hit)}"
-    return f"лимит {name} исчерпан до {reset_time(hit)}"
+        return f"the {name} run broke ({break_words(hit)}), the next try after {reset_time(hit)}"
+    return f"the {name} limit is spent until {reset_time(hit)}"
 
 
 def remember_limit(state: State, provider: str, hit: activity.LimitHit | None) -> None:
@@ -93,10 +93,10 @@ def forget_reset_limits(state: State) -> None:
             del state.limits[provider]
             name = runners.NAMES.get(provider, provider)
             if hit.is_break:
-                say(f"{name}: пробую снова после оборванного прогона")
+                say(f"{name}: trying again after a broken run")
             else:
-                say(f"{name}: пробую снова после сбоя связи" if hit.is_outage
-                    else f"лимит {name} сброшен — снова даю ему задачи")
+                say(f"{name}: trying again after a lost connection" if hit.is_outage
+                    else f"the {name} limit has reset — giving it tasks again")
 
 
 @dataclass
@@ -117,7 +117,7 @@ class Availability:
             learned = seen.limit(time.time()) if seen else None
             if learned is not None:
                 self.limits["codex"] = learned
-                say(f"{limit_message('codex', learned)} (по журналу его последней сессии)")
+                say(f"{limit_message('codex', learned)} (by the log of its last session)")
         return self.limits.get(provider)
 
     def access(self, provider: runners.Provider) -> runners.Access | None:
@@ -133,7 +133,7 @@ class Availability:
         if hit is not None:
             return limit_message(provider, hit)
         ready = self.readiness.get(provider)
-        return ready.message if ready else f"{runners.NAMES.get(provider, provider)} недоступен"
+        return ready.message if ready else f"{runners.NAMES.get(provider, provider)} is not available"
 
 
 def selection(
@@ -152,19 +152,19 @@ def selection(
         other = available.access(standby.provider) if standby is not None else None
         if other is None:
             return None
-        return standby, other, f"{available.why_not(assignment.provider)} — играет {standby.label}"
+        return standby, other, f"{available.why_not(assignment.provider)} — plays on {standby.label}"
     fallback = assignment.quota_fallback
     if fallback is None or standby is None or (other := available.access(standby.provider)) is None:
         return assignment, own, None
     quota = activity.probe_claude_quota(assignment.model, own)
     if quota.below(fallback.below_percent):
         left = f"{quota.remaining_percent:g} % < {fallback.below_percent} %"
-        return standby, other, f"остаток 5-часового лимита Claude {left}"
+        return standby, other, f"left of Claude's 5-hour limit: {left}"
     if quota.below(fallback.week_below, week=True):
         left = f"{quota.week_remaining_percent:g} % < {fallback.week_below} %"
-        return standby, other, f"остаток недельного лимита Claude {left}"
+        return standby, other, f"left of Claude's weekly limit: {left}"
     watched = [left for left, percent in ((quota.remaining_percent, fallback.below_percent),
                                           (quota.week_remaining_percent, fallback.week_below)) if percent is not None]
     if all(left is None for left in watched):
-        return assignment, own, "Claude не сообщил остаток своих лимитов, используется выбранная модель"
+        return assignment, own, "Claude did not tell what is left of its limits, the chosen model is used"
     return assignment, own, None

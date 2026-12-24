@@ -17,17 +17,17 @@ def test_the_demo_board_is_complete(project, check, cli, capsys):
     assert _problems(project, check) == []
 
     assert cli.main(["check", "--project", str(project.dir)]) == 0
-    assert capsys.readouterr().out == "Настройка доски: всё на месте\n"
+    assert capsys.readouterr().out == "Board settings: everything is in place\n"
 
 
 def test_a_missing_role_section_is_named(project, check, cli, capsys):
     project.write_rules(RULES.replace("## 2. Планировщик\n", "## 2. Планировщики\n"))
 
     assert _problems(project, check) == [
-        "в правилах (docs/tasks/README.md) нет раздела «2. Планировщик» (роль planner)",
+        "the rules (docs/tasks/README.md) have no section «2. Планировщик» (role planner)",
     ]
     assert cli.main(["check", "--project", str(project.dir)]) == 1
-    assert "нет раздела «2. Планировщик» (роль planner)" in capsys.readouterr().out
+    assert "have no section «2. Планировщик» (role planner)" in capsys.readouterr().out
 
 
 def test_a_role_a_person_plays_needs_no_section(project, check):
@@ -39,9 +39,9 @@ def test_a_role_a_person_plays_needs_no_section(project, check):
 def test_a_section_may_lie_in_any_of_the_rules_files(project, check):
     project.write_ini(DEMO_INI.replace("rules = docs/tasks/README.md", "rules = docs/tasks/README.md, docs/roles.md"))
     project.write_rules(RULES.replace("## 2. Планировщик\n", ""))
-    assert _problems(project, check) == ["нет файла правил docs/roles.md",
-                                         "в правилах (docs/tasks/README.md, docs/roles.md) нет раздела "
-                                         "«2. Планировщик» (роль planner)"]
+    assert _problems(project, check) == ["no rules file docs/roles.md",
+                                         "the rules (docs/tasks/README.md, docs/roles.md) have no section "
+                                         "«2. Планировщик» (role planner)"]
 
     (project.dir / "docs" / "roles.md").write_text("# Роли\n\n## 2. Планировщик\n\nтекст\n", encoding="utf-8")
     assert _problems(project, check) == []
@@ -64,4 +64,4 @@ def test_start_refuses_a_board_the_check_finds_incomplete(project, cli, launchd,
     project.write_rules(RULES.replace("## 4. Ревьюер\n", ""))
 
     assert cli.main(["start", "--project", str(project.dir)]) == 1
-    assert "нет раздела «4. Ревьюер» (роль reviewer)" in capsys.readouterr().out
+    assert "have no section «4. Ревьюер» (role reviewer)" in capsys.readouterr().out

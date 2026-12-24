@@ -72,7 +72,7 @@ def runnable_job(
             chosen = selection(wanted, available)
             if chosen is not None:
                 assignment, access, note = chosen
-                note = note if wanted is usual else "модель названа в задаче"
+                note = note if wanted is usual else "the task names its model"
                 return RunnableJob(role, task, assignment, access, note, (cut or {}).get(task.label))
     return None
 
@@ -112,7 +112,7 @@ def _ended(state: State, run: Run, stuck: dict[str, str], board: Board, strategy
         try:
             return gate.start_gate(state, run, board)
         except OSError as error:
-            gate.put(board, strategy, record, run.role.key, f"шлюз не запустился ({error})")
+            gate.put(board, strategy, record, run.role.key, f"the gate did not start ({error})")
     done(state, run, stuck, strategy, watched, limited, seen)
     return None
 
@@ -140,7 +140,7 @@ def serve(
     logs = board.logs
     daemon_lock = try_lock(logs, DAEMON_LOCK)
     if daemon_lock is None:
-        say(f"демон уже запущен — что он делает: {board_command('status')}")
+        say(f"the daemon is already running — what it is doing: {board_command('status')}")
         return 0
     # launchd stops a job with SIGTERM: end the same way as Ctrl-C.
     previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
@@ -180,7 +180,7 @@ def serve(
                         runs[lane] = launch(job, lock, board, strategy)
                         state.runs.append(runs[lane].record)
                 except OSError as error:
-                    say(f"прогон не запустился ({error})")
+                    say(f"the run did not start ({error})")
                     if once:
                         return 1
                 finally:
@@ -204,8 +204,8 @@ def serve(
             time.sleep(interval)
     except KeyboardInterrupt:
         going = ", ".join(record.label for record in state.runs)
-        left = f"задача {going} доработает" if len(state.runs) == 1 else f"задачи {going} доработают"
-        say(f"демон остановлен; {left if going else 'прогонов нет'}")
+        left = f"task {going} finishes its run" if len(state.runs) == 1 else f"tasks {going} finish their runs"
+        say(f"the daemon is stopped; {left if going else 'no run is going'}")
         return 0
     finally:
         signal.signal(signal.SIGTERM, previous)

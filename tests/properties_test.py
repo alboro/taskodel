@@ -79,30 +79,30 @@ def test_a_header_is_there_when_the_first_line_of_the_file_opens_it(properties, 
 
 # A typo in a key must not turn into «no dependencies»: the line is named.
 @pytest.mark.parametrize(("header", "line", "words"), [
-    ("depend_on: [5]", 2, "неизвестный ключ «depend_on»"),
-    ("depends_on: []\nepic: stress", 3, "неизвестный ключ «epic»"),
-    ("depends_on: []\nDepends_on: [5]", 3, "неизвестный ключ «Depends_on»"),
-    ("depends_on: []\nзависит от: 5", 3, "нужно «ключ: значение»"),
-    ("depends_on:", 2, "нужно «ключ: значение»"),
-    ("depends_on: []\n\npriority: raised", 3, "нужно «ключ: значение»"),
-    ("depends_on: []\n# почему так", 3, "нужно «ключ: значение»"),
-    ("depends_on: []\n  priority: raised", 3, "нужно «ключ: значение»"),
-    ("depends_on:[5]", 2, "нужно «ключ: значение»"),
-    ("depends_on: []\ndepends_on: [5]", 3, "ключ «depends_on» уже есть в строке 2"),
-    ("priority: raised", 3, "нет ключа depends_on"),
+    ("depend_on: [5]", 2, "unknown key «depend_on»"),
+    ("depends_on: []\nepic: stress", 3, "unknown key «epic»"),
+    ("depends_on: []\nDepends_on: [5]", 3, "unknown key «Depends_on»"),
+    ("depends_on: []\nзависит от: 5", 3, "need «key: value»"),
+    ("depends_on:", 2, "need «key: value»"),
+    ("depends_on: []\n\npriority: raised", 3, "need «key: value»"),
+    ("depends_on: []\n# почему так", 3, "need «key: value»"),
+    ("depends_on: []\n  priority: raised", 3, "need «key: value»"),
+    ("depends_on:[5]", 2, "need «key: value»"),
+    ("depends_on: []\ndepends_on: [5]", 3, "the key «depends_on» is already on line 2"),
+    ("priority: raised", 3, "no key depends_on"),
 ])
 def test_a_slip_in_the_keys_is_named_with_its_line(properties, header, line, words):
     fault = _fault(properties, header)
 
     assert fault.line == line and words in fault.problem
-    assert str(fault) == f"строка {line}: {fault.problem}"
+    assert str(fault) == f"line {line}: {fault.problem}"
 
 
 def test_an_empty_header_lacks_its_dependencies(properties):
     with pytest.raises(properties.HeaderError) as caught:
         properties.parse("---\n---\n# 12. T\n")
 
-    assert (caught.value.line, caught.value.problem) == (2, "нет ключа depends_on (зависимостей нет — depends_on: [])")
+    assert (caught.value.line, caught.value.problem) == (2, "no key depends_on (no dependencies — depends_on: [])")
 
 
 @pytest.mark.parametrize("value", [
@@ -147,7 +147,7 @@ def test_a_header_that_is_not_closed_is_named_by_its_first_line(properties, text
     with pytest.raises(properties.HeaderError) as caught:
         properties.parse(text)
 
-    assert caught.value.line == 1 and "шапка не закрыта" in caught.value.problem
+    assert caught.value.line == 1 and "the header is not closed" in caught.value.problem
 
 
 def test_the_header_is_written_as_it_is_read(properties):

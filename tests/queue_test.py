@@ -161,12 +161,12 @@ def test_the_other_roles_of_such_a_task_keep_their_own_preset(project, queue, se
 
 
 @pytest.mark.parametrize(("line", "problem"), [
-    ("ревьюер — fabel", "у роли «ревьюер» нет пресета «fabel», есть: opus, fable, codex"),
-    ("ревьер — fable", "нет роли «ревьер», есть: планировщик, реализатор, ревьюер"),
-    ("спецификатор — fable", "нет роли «спецификатор», есть: планировщик, реализатор, ревьюер"),
-    ("fable", "нужно «<роль> — <пресет>», а не «fable»"),
-    ("", "нужно «<роль> — <пресет>», а не «»"),
-    ("ревьюер — fable, reviewer — opus", "роль «ревьюер» названа дважды"),
+    ("ревьюер — fabel", "the role «ревьюер» has no preset «fabel», there are: opus, fable, codex"),
+    ("ревьер — fable", "no role «ревьер», there are: планировщик, реализатор, ревьюер"),
+    ("спецификатор — fable", "no role «спецификатор», there are: планировщик, реализатор, ревьюер"),
+    ("fable", "need «<role> — <preset>», not «fable»"),
+    ("", "need «<role> — <preset>», not «»"),
+    ("ревьюер — fable, reviewer — opus", "the role «ревьюер» is named twice"),
 ])
 def test_a_line_that_cannot_be_played_stops_the_task_and_says_why(project, queue, settings, line, problem):
     project.write_ini(FABLE_INI)
@@ -217,8 +217,8 @@ def test_a_task_with_a_slip_in_its_header_is_not_taken(project, queue):
 
     assert [task.number for task in queue.takeable(board, strategy, board.role("reviewer"), {})] == [376]
     assert [(role.key, task.number, task.fault) for role, task in queue.faulty(board, strategy)] == [
-        ("specifier", 290, "строка 3: priority — только raised; обычная задача — без ключа"),
-        ("reviewer", 375, "строка 2: неизвестный ключ «depend_on», есть: depends_on, waits_for_owner, priority, "
+        ("specifier", 290, "line 3: priority — only raised; an ordinary task — no key"),
+        ("reviewer", 375, "line 2: unknown key «depend_on», there are: depends_on, waits_for_owner, priority, "
                           "models"),
     ]
     assert queue.blocked(board, strategy) == [] and queue.waiting_for_owner(board, strategy) == []
@@ -238,9 +238,9 @@ def test_the_header_names_the_preset_by_the_key_of_the_role(project, queue, sett
 
 
 @pytest.mark.parametrize(("models", "problem"), [
-    ("{reviewer: fabel}", "у роли «ревьюер» нет пресета «fabel», есть: opus, fable, codex"),
-    ("{reviwer: fable}", "нет роли «reviwer», есть: planner, realizator, reviewer"),
-    ("{specifier: fable}", "нет роли «specifier», есть: planner, realizator, reviewer"),
+    ("{reviewer: fabel}", "the role «ревьюер» has no preset «fabel», there are: opus, fable, codex"),
+    ("{reviwer: fable}", "no role «reviwer», there are: planner, realizator, reviewer"),
+    ("{specifier: fable}", "no role «specifier», there are: planner, realizator, reviewer"),
 ])
 def test_a_header_whose_models_cannot_be_played_stops_the_task_and_says_why(project, queue, models, problem):
     project.write_ini(FABLE_INI)
@@ -263,7 +263,7 @@ def test_a_role_is_named_by_its_title_only_in_an_old_line(project, queue):
     board = project.board()
     new, old = project.strategy(board).tasks("reviewer")
 
-    assert queue.models_of(board, new).problem == "нет роли «critic», есть: planner, realizator, reviewer"
+    assert queue.models_of(board, new).problem == "no role «critic», there are: planner, realizator, reviewer"
     assert queue.models_of(board, old) == queue.NamedModels({"reviewer": "fable"})
 
 

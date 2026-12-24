@@ -8,6 +8,10 @@ board is read after the move as before it. The words a person wrote beside the d
 where the line stood: the explanation after the numbers of «Зависит от», the words of «Приоритет», the
 remarks of «Модель». A line that held nothing but data goes; the whole of «Ждёт владельца» is data.
 What cannot be moved without a guess is left as it is and named.
+
+The command speaks English like the rest of Taskodel. The Russian here is the old lines themselves and
+the three beginnings the move writes into a task file («О зависимостях:», «О приоритете:», «О модели:»):
+words of a board that wrote its tasks in Russian.
 """
 
 from __future__ import annotations
@@ -25,7 +29,7 @@ from .folders import Folders
 from .properties import Properties
 from .settings import DEFAULT_STRATEGY, Board, Role
 
-DEPENDS_ON, OWNER_WAIT, PRIORITY, MODEL = "Зависит от", "Ждёт владельца", "Приоритет", "Модель"
+DEPENDS_ON, OWNER_WAIT, PRIORITY, MODEL = "Зависит от", "Ждёт владельца", "Приоритет", old_lines.MODEL_LINE
 #: A line of the old kind, by its first words; «Модели» is «Модель» too.
 OLD_LINE = re.compile(r"\*\*(Зависит от|Ждёт владельца|Приоритет|Модел[ьи]):\*\*")
 #: What the words of an old line begin with once its data has gone into the header.
@@ -75,7 +79,7 @@ def _starts(lines: list[str]) -> dict[str, int]:
     for index, line in enumerate(lines):
         name = _name(line)
         if name in found:
-            raise NotConverted(f"строка «{name}» стоит дважды")
+            raise NotConverted(f"the line «{name}» is there twice")
         if name:
             found[name] = index
     return found
@@ -94,7 +98,7 @@ def _whole(lines: list[str], start: int, name: str) -> int:
     """The end of the paragraph the queue read as the old line *name*: up to the blank line."""
     end = _end(lines, start, at_bold=False)
     if any(_name(line) for line in lines[start + 1:end]):
-        raise NotConverted(f"строки слиплись в один абзац: после строки «{name}» нужна пустая строка")
+        raise NotConverted(f"lines are stuck together in one paragraph: a blank line is needed after the line «{name}»")
     return end
 
 
@@ -152,15 +156,16 @@ def _role_keys(named: tuple[tuple[str, str], ...], roles: Sequence[Role]) -> tup
     keyed: list[tuple[str, str]] = []
     for name, preset in named:
         if not preset:
-            raise NotConverted(f"строка «{MODEL}»: нужно «<роль> — <пресет>», а не «{name}»")
+            raise NotConverted(f"the line «{MODEL}»: need «<role> — <preset>», not «{name}»")
         role = next((role for role in roles if name.lower() in (role.key, role.title.lower())), None)
         if role is None:
-            raise NotConverted(f"строка «{MODEL}»: нет роли «{name}», есть: {', '.join(role.title for role in roles)}")
+            known = ", ".join(role.title for role in roles)
+            raise NotConverted(f"the line «{MODEL}»: no role «{name}», there are: {known}")
         if any(role.key == other for other, _ in keyed):
-            raise NotConverted(f"строка «{MODEL}»: роль «{role.key}» названа дважды")
+            raise NotConverted(f"the line «{MODEL}»: the role «{role.key}» is named twice")
         if not properties.PRESET.fullmatch(preset):
-            raise NotConverted(f"строка «{MODEL}»: пресет «{preset}» в шапку не записать — "
-                               "в имени годятся буквы, цифры, точка, дефис и _")
+            raise NotConverted(f"the line «{MODEL}»: the preset «{preset}» cannot be written into the header — "
+                               "its name may have letters, digits, a dot, a hyphen and _")
         keyed.append((role.key, preset))
     return tuple(keyed)
 
@@ -169,7 +174,7 @@ def _told(head: str, roles: Sequence[Role]) -> Properties:
     """What the queue read in the old lines of *head*, each role of «Модель» by its key."""
     read = old_lines.read(head)
     if read.waits_for_owner == "":
-        raise NotConverted(f"в строке «{OWNER_WAIT}» не сказано, чего задача ждёт")
+        raise NotConverted(f"the line «{OWNER_WAIT}» does not say what the task waits for")
     return Properties(read.depends_on, read.waits_for_owner, read.raised, _role_keys(read.models, roles))
 
 
@@ -178,7 +183,7 @@ def _without_old_lines(head: str) -> str:
     lines = head.split("\n")
     starts = _starts(lines)
     if old_lines.RAISED in head and PRIORITY not in starts:
-        raise NotConverted(f"«{old_lines.RAISED}» стоит не в начале строки: очередь читает его как приоритет")
+        raise NotConverted(f"«{old_lines.RAISED}» does not begin its line: the queue reads it as a priority")
     edits: list[tuple[int, int, list[str]]] = []
     for name, start in starts.items():
         if name == OWNER_WAIT:
@@ -205,7 +210,7 @@ def convert(text: str, roles: Sequence[Role]) -> str:
     key. ``NotConverted`` tells why the file is left as it is.
     """
     if "\r" in text:
-        raise NotConverted("переводы строк \\r\\n: перенос их не сохранит")
+        raise NotConverted("the lines end with \\r\\n: the move would not keep that")
     head, section, rest = text.partition("\n## ")
     moved = _without_old_lines(head)
     return properties.render(_told(head, roles)) + moved + section + rest
@@ -226,9 +231,9 @@ def plan(board: Board, strategy: Folders) -> Plan:
             else:
                 changes.append(Change(path, key, old, convert(old, board.roles)))
         except UnicodeDecodeError:
-            left.append((key, "файл не в UTF-8"))
+            left.append((key, "the file is not UTF-8"))
         except properties.HeaderError as error:
-            left.append((key, f"шапка уже есть, но с ошибкой — {error}"))
+            left.append((key, f"it has a header already, but with an error — {error}"))
         except NotConverted as reason:
             left.append((key, str(reason)))
     return Plan(tuple(changes), tuple(left), ready)
@@ -257,21 +262,21 @@ def _shown(change: Change) -> list[str]:
 def report(board: Board, strategy: object, rewrite: bool) -> int:
     """Show what the move does to the board, or do it (*rewrite*); the exit code of ``migrate``."""
     if board.strategy != DEFAULT_STRATEGY or not isinstance(strategy, Folders):
-        print(f"Доска: перенос шапок — только для стратегии {DEFAULT_STRATEGY}; задачи этой доски читает "
-              f"её своя стратегия ({board.strategy})", file=sys.stderr)
+        print(f"Board: the move to headers is only for the {DEFAULT_STRATEGY} strategy; the tasks of this board "
+              f"are read by its own strategy ({board.strategy})", file=sys.stderr)
         return 1
     planned = plan(board, strategy)
     if rewrite:
         write(planned)
     for change in planned.changes:
-        print("\n".join([f"перенесён: {change.key}"] if rewrite else [change.key, *_shown(change)]))
+        print("\n".join([f"moved: {change.key}"] if rewrite else [change.key, *_shown(change)]))
     if planned.left:
-        print("Не разобраны, оставлены как есть:")
+        print("Not understood, left as they are:")
         for key, reason in planned.left:
             print(f"  {key} — {reason}")
-    done = "изменено" if rewrite else "изменится"
-    print(f"Перенос шапок: {done} файлов — {len(planned.changes)}, уже с шапкой — {planned.ready}, "
-          f"не разобрано — {len(planned.left)}")
+    done = "files changed" if rewrite else "files to change"
+    print(f"The move to headers: {done} — {len(planned.changes)}, with a header already — {planned.ready}, "
+          f"not understood — {len(planned.left)}")
     if not rewrite:
-        print("Ничего не записано: это показ. Записать — та же команда с --write")
+        print("Nothing is written: this only shows the move. To write it — the same command with --write")
     return 1 if planned.left else 0

@@ -42,15 +42,15 @@ def role_prompt(role: Role, task: Task, rules: Sequence[str], locator: str, cut_
     """
     where = ", ".join(f"`{rule}`" for rule in rules)
     told = (
-        f"Ты — {role.title} на доске задач, колонка `{task.place}`. Прочти {where}: "
-        f"общие правила и раздел «{role.section}». Твоя задача — `{locator}`; её выбрал демон "
-        f"доски, другие задачи не бери. Сделай по ней работу своей роли и перенеси её по правилам доски."
+        f"You play the role «{role.title}» on the task board, column `{task.place}`. Read {where}: "
+        f"the common rules and the section «{role.section}». Your task is `{locator}`; the board's daemon "
+        f"chose it, take no other task. Do your role's work on it and move it by the board's rules."
     )
     if cut_by:
         told += (
-            f" Прошлый прогон этой задачи ({runners.NAMES.get(cut_by, cut_by)}) оборвался посреди работы: кончился "
-            f"лимит или пропала связь. Его правки — в рабочем дереве: прочти, что записано в задаче, посмотри "
-            f"`git diff` по её файлам и продолжи, а не начинай заново."
+            f" The last run of this task ({runners.NAMES.get(cut_by, cut_by)}) was cut short in the middle of its "
+            f"work: the limit ran out or the connection was lost. Its changes are in the working tree: read what "
+            f"is written in the task, look at `git diff` of its files and go on, do not begin anew."
         )
     return told
 
@@ -123,7 +123,7 @@ def launch(job: RunnableJob, lock: int, board: Board, strategy: Strategy) -> Run
     command = runners.command(assignment, access.executable, prompt, f"board {task.place} {task.label}", session)
     log = board.logs / log_name(datetime.now(), task)
     process = start_agent(command, log, board, access, lock)
-    say(f"{task.place}: задача {task.label} → {assignment.label}, журнал {log.name}")
+    say(f"{task.place}: task {task.label} → {assignment.label}, log {log.name}")
     if job.note:
         say(f"{role.title}: {job.note}")
     record = RunRecord(
@@ -151,31 +151,31 @@ def finish(
     moved = strategy.fingerprint(record.task) != record.fingerprint
     place, label = record.place, record.label
     if background_stopped:
-        say(f"{place}: задача {label} — прогон оборван: фоновая работа агента не закончилась в срок")
+        say(f"{place}: task {label} — the run was cut short: the agent's background work did not finish in time")
     if limit is not None and limit.is_break and given_up:
         stuck[record.task] = record.fingerprint
-        say(f"{place}: задача {label} — прогон оборвался {BREAKS_WITH_WORK} раза подряд после начатой работы "
-            f"({break_words(limit)}) — пропускаю, пока её файл не изменится")
+        say(f"{place}: task {label} — the run broke {BREAKS_WITH_WORK} times in a row after work had begun "
+            f"({break_words(limit)}) — skipping it until its file changes")
     elif limit is not None and limit.is_break:
         # Not the task's fault, whatever the runner said: the task waits for the runner or goes to the other one.
         name = runners.NAMES.get(record.provider, record.provider)
-        say(f"{place}: задача {label} — прогон {name} оборвался (код {code}): {break_words(limit)}; "
-            f"задача остаётся в очереди, следующая попытка после {reset_time(limit)}")
+        say(f"{place}: task {label} — the {name} run broke (code {code}): {break_words(limit)}; "
+            f"the task stays in the queue, the next try after {reset_time(limit)}")
     elif limit is not None and limit.is_outage:
         # Not the task's fault either: the runner could not reach its API.
         name = runners.NAMES.get(record.provider, record.provider)
-        say(f"{place}: задача {label} — нет связи с {name} (код {code}); задача остаётся в очереди, "
-            f"следующая попытка после {reset_time(limit)}")
+        say(f"{place}: task {label} — no connection to {name} (code {code}); the task stays in the queue, "
+            f"the next try after {reset_time(limit)}")
     elif limit is not None:
         # Not the task's fault: it is taken again on the other runner, or once the window resets.
-        reset = f", сброс до {reset_time(limit)}" if limit.resets_at else ""
+        reset = f", resets {reset_time(limit)}" if limit.resets_at else ""
         name = runners.NAMES.get(record.provider, record.provider)
-        say(f"{place}: задача {label} — кончился лимит {name} (код {code}){reset}; задача остаётся в очереди")
+        say(f"{place}: task {label} — the {name} limit ran out (code {code}){reset}; the task stays in the queue")
     elif moved:
-        say(f"{place}: задача {label} — прогон закончен (код {code})")
+        say(f"{place}: task {label} — the run has ended (code {code})")
     else:
         stuck[record.task] = record.fingerprint
-        say(f"{place}: задача {label} не сдвинулась (код {code}) — пропускаю, пока её файл не изменится")
+        say(f"{place}: task {label} did not move (code {code}) — skipping it until its file changes")
     return replace(record, finished=now(), exit_code=code, moved=moved)
 
 
@@ -226,7 +226,7 @@ def done(state: State, run: Run, stuck: dict[str, str], strategy: Strategy, watc
         state.last = finish(run, stuck, strategy, limited, bool(seen and seen.background_stopped), given_up)
     else:  # it ended while no daemon watched: nobody knows its exit code, and its task is not marked
         if limited is not None:
-            say(f"{record.place}: задача {record.label} — прогон кончился на лимите: "
+            say(f"{record.place}: task {record.label} — the run ended on a limit: "
                 f"{limit_message(record.provider, limited)}")
         os.close(run.lock)
         state.last = replace(record, finished=now())
@@ -240,7 +240,7 @@ def ended_unseen(state: State, record: RunRecord, logs: Path) -> None:
     # Nobody saw whether the run moved its task, and its task is not marked: a break is not held against anyone.
     limited = with_reset(None if hit is not None and hit.is_break else hit)
     if limited is not None:
-        say(f"{record.place}: задача {record.label} — прогон кончился на лимите: "
+        say(f"{record.place}: task {record.label} — the run ended on a limit: "
             f"{limit_message(record.provider, limited)}")
     remember_limit(state, record.provider, limited)
     _note_cut(state, record, limited, seen)

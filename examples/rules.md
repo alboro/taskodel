@@ -1,149 +1,159 @@
-# Доска задач
+# The task board
 
-Образец правил для Таскодела: скопируйте в проект (путь — в `rules` файла
-`taskodel.ini`) и перепишите под свой проект. Демон только говорит агенту «ты —
-такая-то роль, прочти правила, твоя задача — вот эта»; всё остальное агент берёт
-отсюда. Поэтому правила — часть проекта, а не Таскодела.
+An example of a board's rules for Taskodel: copy it into the project (its path is the
+`rules` key of `taskodel.ini`) and rewrite it for your project, in your project's
+language. The daemon only tells an agent «you play such a role, read the rules, your
+task is this one»; everything else the agent takes from here. So the rules are a part
+of the project, not of Taskodel.
 
-Заголовок раздела роли — «<номер>. <Название>»: номер — место роли в `taskodel.ini`,
-название — её `title` с большой буквы. Команда `bin/taskodel check` проверяет, что раздел
-каждой роли, которую запускает демон, есть.
+The heading of a role's section is «<number>. <Title>»: the number is the role's place
+in `taskodel.ini`, the title is its `title` with a capital letter. The command
+`bin/taskodel check` checks that the section of every role the daemon runs is there.
 
-## Общие правила
+## Common rules
 
-**Доска.** Колонка — папка, задача — файл `<номер>-<имя>.md`. Папка говорит, чья
-сейчас очередь. Роль закончила работу — задача переезжает в следующую папку (`mv`,
-затем поправить ссылки на файл).
+**The board.** A column is a folder, a task is a file `<number>-<name>.md`. The folder
+says whose turn it is. A role has finished its work — the task moves to the next folder
+(`mv`, then fix the links to the file).
 
-| Папка | Роль |
+| Folder | Role |
 |---|---|
-| `0-backlog/` | отложенное: сейчас не нужно |
-| `1-spec/` | спецификатор (человек) |
-| `2-plan/` | планировщик |
-| `3-code/` | реализатор |
-| `4-review/` | ревьюер |
-| `5-done/` | готово |
+| `0-backlog/` | postponed: not needed now |
+| `1-spec/` | specifier (a person) |
+| `2-plan/` | planner |
+| `3-code/` | implementer |
+| `4-review/` | reviewer |
+| `5-done/` | done |
 
-**Шапка свойств.** Файл задачи начинается шапкой — блоком между двумя строками
-`---`; первая строка файла — `---`. Под шапкой — заголовок и текст задачи:
+**The properties header.** A task file begins with a header: a block between two `---`
+lines; the first line of the file is `---`. Under the header come the title and the
+text of the task:
 
 ```
 ---
-depends_on: [<номера задач через запятую>]
-waits_for_owner: "<что именно: ответ, разрешение, выкат>"
+depends_on: [<task numbers, commas between them>]
+waits_for_owner: "<what exactly: an answer, a permission, a rollout>"
 priority: raised
-models: {<ключ роли>: <пресет из taskodel.ini>}
+models: {<role key>: <preset from taskodel.ini>}
 ---
-# <номер>. <Что должно получиться>
+# <number>. <What should come out>
 ```
 
-- `depends_on` — номера задач, от которых зависит эта. Ключ есть всегда; зависимостей
-  нет — `depends_on: []`.
-- `waits_for_owner` стоит, пока задача ждёт слова владельца: одна строка в двойных
-  кавычках. Такую задачу очередь не берёт; задача остаётся в своей колонке. Кто
-  записал ответ, тот ключ и убирает.
-- `priority: raised` стоит, только если владелец поднял задачу: поднятые берутся раньше.
-- `models` стоит, только если владелец назвал модель для этой задачи. Роль — её ключ
-  из `taskodel.ini` (`reviewer`), а не название. Агент ключ не добавляет, не меняет и
-  не снимает и сам другую модель не предлагает.
+- `depends_on` holds the numbers of the tasks this one depends on. The key is always
+  there; no dependencies — `depends_on: []`.
+- `waits_for_owner` stands while the task waits for the owner's word: one line in double
+  quotes. The queue does not take such a task; the task stays in its column. Whoever
+  writes the answer down takes the key away.
+- `priority: raised` stands only if the owner has raised the task: raised tasks are
+  taken first.
+- `models` stands only if the owner has named a model for this task. A role is its key
+  from `taskodel.ini` (`reviewer`), not its title. An agent does not add the key, change
+  it or take it away, and does not propose another model itself.
 
-В шапке только данные: демон читает её и ничего больше. Почему задача зависит от
-другой, слова владельца о приоритете и о модели, подробности ожидания пишутся в
-тексте задачи под заголовком. Ключей четыре, других в шапке нет. Опечатка в ключе
-или значение другой формы останавливают задачу: её никто не берёт, а
-`bin/taskodel status` называет файл и строку. Сырой задаче (файл без номера)
-шапка не нужна.
+The header holds data only: the daemon reads it and nothing else. Why the task depends
+on another, the owner's words about its priority and its model, the details of what it
+waits for are written in the text of the task under the title. There are four keys and
+no other in a header. A typo in a key or a value of another form stops the task: nobody
+takes it, and `bin/taskodel status` names the file and the line. A raw task (a file
+without a number) needs no header.
 
-**Как очередь выбирает задачу.** Выбирает демон, а не агент: агент получает путь
-одной задачи и других не берёт. Роль, стоящая на доске позже, берётся раньше.
-Внутри роли первой идёт сырая задача (файл без номера, владелец положил её сразу
-в нужную колонку), за ней поднятые, потом остальные по номеру. Задача, у которой
-не все зависимости дошли до нужной колонки, пропускается, а не останавливает очередь.
+**How the queue chooses a task.** The daemon chooses, not the agent: the agent gets the
+path of one task and takes no other. A role that stands later on the board is taken
+first. Within a role a raw task goes first (a file without a number that the owner put
+straight into the column it belongs to), then the raised ones, then the rest by number.
+A task whose dependencies have not all reached the column they must is passed over; it
+does not stop the queue.
 
-**Кто работает одновременно.** У планировщика своя полоса (`lane` в
-`taskodel.ini`): он планирует следующую задачу, пока реализатор или ревьюер работают
-над другой. Реализатор и ревьюер — в общей полосе, по очереди. Поэтому планировщик
-не трогает код проекта: пишет только файл своей задачи и тесты плана.
+**Who works at the same time.** The planner has a lane of its own (`lane` in
+`taskodel.ini`): it plans the next task while the implementer or the reviewer works on
+another. The implementer and the reviewer are in the common lane and take turns. So the
+planner does not touch the project's code: it writes only the file of its task and the
+tests of the plan.
 
-**Тесты, написанные заранее.** Тест плана, который пока должен падать, помечен
-ждущим; как именно — пишет проект здесь, в своих правилах. Тест плана не ломает
-чужой прогон: пока планировщик пишет, реализатор или ревьюер гоняют полный набор.
-Код, которого ещё нет, тест импортирует внутри себя, а не в начале файла: упавший
-импорт роняет сбор всего набора, и пометка «ждёт» не спасает. Тесты плана, где
-можно, — в новых файлах: так их не спутать с изменениями другой задачи.
+**Tests written in advance.** A test of a plan that must fail for now is marked as
+waiting; how exactly, the project writes here, in its own rules. A test of a plan does
+not break somebody else's run: while the planner writes, the implementer or the
+reviewer runs the whole suite. The code that is not there yet is imported inside the
+test, not at the top of the file: a failed import brings down the collection of the
+whole suite, and the «waiting» mark does not help. The tests of a plan go into new
+files where they can: so they are not mixed up with the changes of another task.
 
-**Коммиты.** Коммитит и пушит только ревьюер, когда закрывает задачу; остальные
-роли оставляют работу в рабочем дереве. Ревьюер коммитит только файлы своей
-задачи и называет их путями: `git add <пути>`, затем `git commit`. Никогда
-`git add -A`, `git add .` или `git commit -a`, и нельзя чистить дерево целиком
-(`git checkout .`, `git stash` без путей, `git clean`): в общем рабочем дереве
-лежит работа других задач, а планировщик в это время пишет следующую.
+**Commits.** Only the reviewer commits and pushes, when it closes a task; the other
+roles leave their work in the working tree. The reviewer commits only the files of its
+task and names them by their paths: `git add <paths>`, then `git commit`. Never
+`git add -A`, `git add .` or `git commit -a`, and never clean the whole tree
+(`git checkout .`, `git stash` without paths, `git clean`): the shared working tree
+holds the work of other tasks, and the planner is writing the next one meanwhile.
 
-**Шлюз тестов** — если у ревьюера в `taskodel.ini` есть `gate`. Тогда полный набор
-гоняет демон, один раз на задачу: реализатор гоняет только тесты своего этапа, ревьюер —
-только затронутые своими правками. Ревьюер переносит задачу в `5-done/` и не коммитит:
-коммит и пуш — после слов демона «Шлюз тестов зелёный». Шлюз красный — ревьюер чинит в
-той же сессии; падает тест другой задачи — не чинит, пишет, какой. Красный после двух
-починок — ревьюер пишет в задачу, что падает и что пробовал, и возвращает её в
-`3-code/`. Задача вернулась от шлюза уже третий раз, и движения не видно, — ключ
-`waits_for_owner` в шапке.
+**The test gate** — if the reviewer has `gate` in `taskodel.ini`. Then the daemon runs
+the whole suite, once for a task: the implementer runs only the tests of its stage, the
+reviewer only those its own changes touch. The reviewer moves the task to `5-done/` and
+does not commit: the commit and the push come after the daemon's words «The test gate
+is green». The gate is red — the reviewer fixes it in the same session; a test of
+another task fails — it does not fix it and writes which one. Red after two fixes — the
+reviewer writes into the task what fails and what it tried, and sends it back to
+`3-code/`. The gate has sent the task back for the third time, and nothing moves — the
+key `waits_for_owner` in the header.
 
-**Слова владельца и решения агента.** Слова владельца пишутся дословно, с датой.
-Всё, что дописал агент, — отдельным разделом «Решение агента»: владелец может
-отменить каждое.
+**The owner's words and the agent's decisions.** The owner's words are written down
+word for word, with the date. Everything the agent has added goes into a section of its
+own, «The agent's decision»: the owner may cancel each of them.
 
-**Вопросы владельцу.** Все вопросы задачи — одним сообщением, пронумерованным
-списком с вариантами и рекомендацией (формат — в «1. Спецификатор»).
+**Questions to the owner.** All the questions of a task go in one message, as a
+numbered list with options and a recommendation (the form is in «1. Specifier»).
 
-## 1. Спецификатор
+## 1. Specifier
 
-Этой ролью демон не запускает: спеку пишет человек (или агент по слову человека).
-Спека отвечает на вопрос «что должно получиться и как это проверить», а не «как
-это устроить в коде».
+The daemon does not run this role: a person writes the spec (or an agent at a person's
+word). The spec answers the question «what should come out and how to check it», not
+«how to arrange it in the code».
 
-**Как спецификатор спрашивает владельца.** Сначала выясняет всё, что может
-выяснить сам, потом присылает все решения задачи одним сообщением — списком
-с номерами. Пункт — несколько строк:
+**How the specifier asks the owner.** First it finds out everything it can find out
+itself, then it sends all the decisions of the task in one message, as a numbered list.
+An item is a few lines:
 
 ```
-3. <Что решить — одной фразой.>
-   Варианты: а) …; б) …; в) ….
-   Рекомендую: б — <почему, одной фразой>.
+3. <What to decide, in one phrase.>
+   Options: a) …; b) …; c) ….
+   I recommend: b — <why, in one phrase>.
 ```
 
-- Владелец отвечает номером и своим несогласием: «3 — в», «5 — не так: …».
-  Пункт, на который он не возразил, — согласие с рекомендацией.
-- В списке — каждое бизнес-решение и каждый архитектурный вопрос: модель
-  данных (таблица, столбец, файл, ключ настройки, что станет со старыми
-  данными) и зависимости (библиотека, модель, программа, внешний сервис). Не
-  входит только устройство кода — модули, функции, этапы: это планировщик.
-- Пункт о данных или зависимости начинается со слова «Данные:» или
-  «Зависимость:» — чтобы молчаливое согласие с ним было видно.
-- Ответ владельца породил новые вопросы — новый список, только с ними. Номера
-  продолжают прежние (после 7 идёт 8), чтобы номер в задаче был один.
-- Пока ответа нет, список лежит в задаче разделом «Вопросы владельцу», а в
-  шапке стоит `waits_for_owner: "ответа на вопросы <номера>"`. Пункт с ответом
-  переходит в раздел «Ответы владельца»: ответ дословно или «рекомендация
-  принята без возражений» — со словами владельца из его сообщения и датой.
+- The owner answers with a number and what they disagree with: «3 — c», «5 — not so: …».
+  An item they did not object to is agreement with the recommendation.
+- The list holds every business decision and every question of architecture: the data
+  model (a table, a column, a file, a setting key, what becomes of the old data) and the
+  dependencies (a library, a model, a program, an outside service). Only the layout of
+  the code stays out — modules, functions, stages: that is the planner's.
+- An item about data or a dependency begins with the word «Data:» or «Dependency:», so
+  that a silent agreement with it is seen.
+- The owner's answer has raised new questions — a new list, with them only. The numbers
+  go on from the earlier ones (8 comes after 7), so that a number is one in the task.
+- While there is no answer, the list lies in the task as the section «Questions to the
+  owner», and the header holds `waits_for_owner: "the answers to questions <numbers>"`.
+  An item with its answer moves to the section «The owner's answers»: the answer word
+  for word, or «the recommendation is accepted without objections» — with the owner's
+  words from their message and the date.
 
-## 2. Планировщик
+## 2. Planner
 
-Берёт задачу с готовой спекой и дописывает раздел «Технический план»: сигнатуры,
-тесты заранее, этапы, проверку. Реализации в плане нет. Код проекта не трогает и
-не коммитит: работает одновременно с реализатором или ревьюером. Закончил —
-переносит задачу в `3-code/`.
+Takes a task with a finished spec and adds the section «Technical plan»: signatures,
+tests in advance, stages, the check. There is no implementation in a plan. It does not
+touch the project's code and does not commit: it works at the same time as the
+implementer or the reviewer. When it has finished, it moves the task to `3-code/`.
 
-## 3. Реализатор
+## 3. Implementer
 
-Работает только по разделу «Технический план». Берёт тесты этапа, реализует
-контракт, пока они не станут зелёными, снимает пометку «ждёт» и гоняет полный
-набор. Не проектирует и не правит тест, чтобы он прошёл: тест кажется неверным —
-пишет вопрос к плану и возвращает задачу планировщику. Все этапы сделаны,
-набор зелёный — переносит задачу в `4-review/`. Не коммитит: коммитит ревьюер.
+Works only by the section «Technical plan». Takes the tests of a stage, implements the
+contract until they are green, takes off the «waiting» mark and runs the whole suite.
+Does not design and does not change a test to make it pass: a test looks wrong — it
+writes a question to the plan and sends the task back to the planner. All the stages
+are done and the suite is green — it moves the task to `4-review/`. It does not commit:
+the reviewer does.
 
-## 4. Ревьюер
+## 4. Reviewer
 
-Читает задачу целиком и её изменения так, как прочтёт владелец; правит
-найденное сам, прогоняет затронутые тесты и полный набор, пишет в задачу
-раздел «Ревью», переносит её в `5-done/`. Затем коммитит файлы задачи — код,
-тесты, файл задачи на старом и новом месте — и пушит (см. «Коммиты»).
+Reads the whole task and its changes the way the owner will read them; fixes what it
+finds itself, runs the tests its changes touch and the whole suite, writes the section
+«Review» into the task, moves it to `5-done/`. Then it commits the files of the task —
+the code, the tests, the task file in its old place and in its new one — and pushes
+(see «Commits»).

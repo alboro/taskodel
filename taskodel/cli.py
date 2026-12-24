@@ -66,7 +66,7 @@ def _parser(roles: tuple[Role, ...], commands: tuple[str, ...]) -> argparse.Argu
 
 
 def _refuse(error: Exception) -> int:
-    print(f"Доска: {error}", file=sys.stderr)
+    print(f"Board: {error}", file=sys.stderr)
     return 1
 
 
@@ -106,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
         return check.report(check.problems(board, strategy))
     if args.command == "init":
         made = check.init_board(board, strategy)
-        print("\n".join(f"создано: {path}" for path in made) if made else "создавать нечего")
+        print("\n".join(f"made: {path}" for path in made) if made else "nothing to make")
         return check.report(check.problems(board, strategy))
     if args.command == "start":
         if found := check.problems(board, strategy):

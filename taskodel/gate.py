@@ -40,7 +40,8 @@ FIX_TRIES = 2
 TAIL_LINES, TAIL_CHARS = 60, 6000
 #: How ``status`` and the daemon's log call what a run does after its agent.
 STAGE_WORDS = {
-    GATE: "шлюз тестов", FIX: "починка после шлюза", GREEN: "завершение после шлюза", BACK: "возврат после шлюза",
+    GATE: "test gate", FIX: "fix after the gate", GREEN: "finishing after the gate",
+    BACK: "sending back after the gate",
 }
 #: The shell that runs the gate and writes its exit code down: a daemon started again reads it there.
 GATE_SHELL = 'sh -c "$1" >"$2" 2>&1; echo $? >"$3"'
@@ -79,7 +80,8 @@ def previous_place(board: Board, role: Role) -> str:
 
 
 def place_title(board: Board, place: str) -> str:
-    return "бэклог" if place == BACKLOG else f"роли «{board.role(place).title}»"
+    """The place a task goes back to, as the daemon names it: «the backlog», «the role «…»»."""
+    return "the backlog" if place == BACKLOG else f"the role «{board.role(place).title}»"
 
 
 def start(board: Board, record: RunRecord, lock: int) -> subprocess.Popen:
@@ -126,28 +128,39 @@ def codex_session(log: Path) -> str | None:
 
 
 def _told(code: int | None) -> str:
-    return f"завершился с кодом {code}" if code is not None else "оборвался, не сказав кода"
+    return f"ended with code {code}" if code is not None else "was cut off and left no exit code"
+
+
+def _ordinal(number: int) -> str:
+    """*number* as «1st», «2nd», «3rd», «11th»."""
+    ending = "th" if 10 <= number % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(number % 10, "th")
+    return f"{number}{ending}"
 
 
 def fix_prompt(record: RunRecord, code: int | None, tail: str) -> str:
     return (
-        f"Шлюз тестов после твоей работы красный: `{record.gate}` {_told(code)}. Конец вывода:\n\n```\n{tail}\n```\n\n"
-        f"Весь вывод — `{gate_log(record)}` в журналах доски. Почини по правилам своей роли; задача пусть лежит, "
-        f"где лежит: шлюз прогонят снова. Тест чужой задачи не чини, так и напиши. "
-        f"Попытка {record.fixes + 1} из {FIX_TRIES}."
+        f"The test gate after your work is red: `{record.gate}` {_told(code)}. The end of its output:\n\n"
+        f"```\n{tail}\n```\n\n"
+        f"The whole output is `{gate_log(record)}` in the board's logs. Fix it by your role's rules; leave the task "
+        f"where it lies: the gate will be run again. Do not fix a test of another task: write that it fails. "
+        f"Try {record.fixes + 1} of {FIX_TRIES}."
     )
 
 
-def green_prompt(record: RunRecord) -> str:
-    return f"Шлюз тестов зелёный: `{record.gate}` прошёл. Заверши задачу по правилам своей роли."
+def green_prompt(board: Board, record: RunRecord) -> str:
+    """What the agent hears when the gate is green: the state, and the action it opens — the push of the
+    board's branch. The rules of a board may quote the daemon in another language, so the words name the
+    action themselves."""
+    return (f"The test gate is green: `{record.gate}` passed. Finish the task by your role's rules: "
+            f"push `{board.branch}` as they say.")
 
 
 def back_prompt(board: Board, role: Role, record: RunRecord, code: int | None, returns: int) -> str:
-    again = f" Шлюз возвращает эту задачу уже {returns + 1}-й раз." if returns else ""
+    again = f" This is the {_ordinal(returns + 1)} time the gate sends this task back." if returns else ""
     return (
-        f"Шлюз тестов всё ещё красный после {FIX_TRIES} починок: `{record.gate}` {_told(code)}, весь вывод — "
-        f"`{gate_log(record)}` в журналах доски. Запиши в задачу, что падает и что ты пробовал, и верни её "
-        f"{place_title(board, previous_place(board, role))} по правилам доски.{again}"
+        f"The test gate is still red after {FIX_TRIES} fixes: `{record.gate}` {_told(code)}, the whole output is "
+        f"`{gate_log(record)}` in the board's logs. Write into the task what fails and what you tried, and send it "
+        f"back to {place_title(board, previous_place(board, role))} by the board's rules.{again}"
     )
 
 
@@ -161,22 +174,22 @@ def after_gate(code: int | None, record: RunRecord) -> str:
 def put(board: Board, strategy: Strategy, record: RunRecord, place: str, why: str) -> bool:
     """Bring the run's task back into *place* while it still lies beyond the run's role: wherever the agent
     has put it itself (back to an earlier role, say), it stays. Says what it did; whether the task was moved."""
-    where = f"{record.place}: задача {record.label}"
+    where = f"{record.place}: task {record.label}"
     if record.number is None:
-        say(f"{where} — {why}; задача без номера, переложите её {place_title(board, place)} сами")
+        say(f"{where} — {why}; the task has no number, move it to {place_title(board, place)} yourself")
         return False
     if not went_on(board, strategy, record):
         return False
     move = getattr(strategy, MOVE, None)
     if not callable(move):
-        say(f"{where} — {why}; стратегия не умеет переносить задачи, переложите её {place_title(board, place)} сами")
+        say(f"{where} — {why}; the strategy cannot move tasks, move it to {place_title(board, place)} yourself")
         return False
     try:
         move(record.number, place)
     except Exception as error:  # the project's own strategy: whatever it raises, the daemon goes on
-        say(f"{where} — {why}; перенести не удалось ({type(error).__name__}: {error})")
+        say(f"{where} — {why}; could not move it ({type(error).__name__}: {error})")
         return False
-    say(f"{where} — {why}; демон вернул её {place_title(board, place)}")
+    say(f"{where} — {why}; the daemon moved it back to {place_title(board, place)}")
     return True
 
 
@@ -189,7 +202,7 @@ def start_gate(state: State, run: Run, board: Board) -> Run:
     keep_awake(process.pid)
     record = replaced(state, run.record, replace(run.record, stage=GATE, step_log=gate_log(run.record),
                                                  pid=process.pid))
-    say(f"{record.place}: задача {record.label} — шлюз тестов `{record.gate}`, вывод {record.step_log}")
+    say(f"{record.place}: task {record.label} — test gate `{record.gate}`, output {record.step_log}")
     return Run(run.role, run.task, process, run.lock, record)
 
 
@@ -201,14 +214,14 @@ def resume(state: State, run: Run, board: Board, available: Availability, stage:
         return available.why_not(record.provider)
     session = record.session or codex_session(board.logs / record.log)
     if session is None:
-        return "не знаю, какую сессию продолжать"
+        return "do not know which session to go on with"
     record = replace(record, stage=stage, fixes=record.fixes + (stage == FIX), session=session)
     record = replace(record, step_log=step_log(record, stage))
     assignment = runners.Assignment(record.provider, record.model, record.effort)
     command = runners.resume_command(assignment, access.executable, session, prompt)
     process = start_agent(command, board.logs / record.step_log, board, access, run.lock)
     record = replaced(state, run.record, replace(record, pid=process.pid))
-    say(f"{record.place}: задача {record.label} — {STAGE_WORDS[stage]}, журнал {record.step_log}")
+    say(f"{record.place}: task {record.label} — {STAGE_WORDS[stage]}, log {record.step_log}")
     return Run(run.role, run.task, process, run.lock, record)
 
 
@@ -224,23 +237,23 @@ def gate_ended(state: State, run: Run, stuck: dict[str, str], board: Board, stra
     record, role = run.record, run.role
     code, tail = result(board.logs, record)
     stage = after_gate(code, record)
-    where = f"{record.place}: задача {record.label}"
+    where = f"{record.place}: task {record.label}"
     if stage == GREEN:
-        say(f"{where} — шлюз зелёный")
-        prompt = green_prompt(record)
+        say(f"{where} — the gate is green")
+        prompt = green_prompt(board, record)
     elif stage == FIX:
-        say(f"{where} — шлюз красный (код {code}), починка {record.fixes + 1} из {FIX_TRIES}")
+        say(f"{where} — the gate is red (code {code}), fix {record.fixes + 1} of {FIX_TRIES}")
         prompt = fix_prompt(record, code, tail)
     else:
-        say(f"{where} — шлюз красный после {FIX_TRIES} починок")
+        say(f"{where} — the gate is red after {FIX_TRIES} fixes")
         prompt = back_prompt(board, role, record, code, state.returns.get(record.label, 0))
     going = resume(state, run, board, available, stage, prompt)
     if isinstance(going, Run):
         return going
     if stage == BACK:
-        sent_back(state, board, strategy, record, f"продолжить сессию нельзя ({going})")
+        sent_back(state, board, strategy, record, f"the session cannot go on ({going})")
     else:
-        put(board, strategy, record, role.key, f"продолжить сессию нельзя ({going})")
+        put(board, strategy, record, role.key, f"the session cannot go on ({going})")
     done(state, run, stuck, strategy, watched)
     return None
 
@@ -251,7 +264,7 @@ def session_ended(state: State, run: Run, stuck: dict[str, str], board: Board, s
     beyond the run's role (the agent may have sent it back itself, to wait for the owner, say); else the run ends."""
     record = run.record
     if limited is not None:  # it ended on a limit: its stage is left to a fresh run
-        why = f"сессия прервалась: {limit_message(record.provider, limited)}"
+        why = f"the session was cut short: {limit_message(record.provider, limited)}"
         if record.stage == BACK:
             sent_back(state, board, strategy, record, why)
         else:
@@ -261,6 +274,6 @@ def session_ended(state: State, run: Run, stuck: dict[str, str], board: Board, s
     elif record.stage == GREEN:
         state.returns.pop(record.label, None)
     elif record.stage == BACK:
-        sent_back(state, board, strategy, record, "шлюз красный, агент задачу не вернул")
+        sent_back(state, board, strategy, record, "the gate is red, the agent did not send the task back")
     done(state, run, stuck, strategy, watched)
     return None

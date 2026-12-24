@@ -54,15 +54,16 @@ def models_of(board: Board, task: Task) -> NamedModels:
     presets: dict[str, str] = {}
     for named, preset in task.models:
         if not preset:
-            return NamedModels({}, f"нужно «<роль> — <пресет>», а не «{named}»")
+            return NamedModels({}, f"need «<role> — <preset>», not «{named}»")
         role = _named_role(board, task, named)
         if role is None:
             known = ", ".join(role.title if task.old_header else role.key for role in board.roles if role.runs)
-            return NamedModels({}, f"нет роли «{named}», есть: {known}")
+            return NamedModels({}, f"no role «{named}», there are: {known}")
         if preset not in role.presets:
-            return NamedModels({}, f"у роли «{role.title}» нет пресета «{preset}», есть: {', '.join(role.presets)}")
+            return NamedModels(
+                {}, f"the role «{role.title}» has no preset «{preset}», there are: {', '.join(role.presets)}")
         if role.key in presets:
-            return NamedModels({}, f"роль «{role.title}» названа дважды")
+            return NamedModels({}, f"the role «{role.title}» is named twice")
         presets[role.key] = preset
     return NamedModels(presets)
 

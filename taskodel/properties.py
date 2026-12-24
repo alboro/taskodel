@@ -40,11 +40,11 @@ PRESET = re.compile(r"\w[\w.-]*")
 PAIRS = re.compile(r"\{(.+)\}")
 
 FORMS = {
-    DEPENDS_ON: "список номеров задач в квадратных скобках: [366, 381]; зависимостей нет — []",
-    WAITS_FOR_OWNER: 'чего задача ждёт, одной строкой в двойных кавычках: "ответа на вопрос 3" '
-                     '(кавычка внутри — \\", обратная черта — \\\\); не ждёт — без ключа',
-    PRIORITY: f"только {RAISED}; обычная задача — без ключа",
-    MODELS: "пары «ключ роли: пресет» в фигурных скобках: {reviewer: fable}; своей модели нет — без ключа",
+    DEPENDS_ON: "a list of task numbers in square brackets: [366, 381]; no dependencies — []",
+    WAITS_FOR_OWNER: 'what the task waits for, one line in double quotes: "the answer to question 3" '
+                     '(a quote inside is \\", a backslash \\\\); it does not wait — no key',
+    PRIORITY: f"only {RAISED}; an ordinary task — no key",
+    MODELS: "pairs «role key: preset» in braces: {reviewer: fable}; no model of its own — no key",
 }
 
 
@@ -52,7 +52,7 @@ class HeaderError(ValueError):
     """What is wrong with a header, and the line of the file it is on."""
 
     def __init__(self, line: int, problem: str) -> None:
-        super().__init__(f"строка {line}: {problem}")
+        super().__init__(f"line {line}: {problem}")
         self.line = line
         self.problem = problem
 
@@ -113,7 +113,7 @@ def _header_lines(text: str) -> list[str]:
     for number, line in enumerate(lines[1:], start=1):
         if line.rstrip() == FENCE:
             return lines[1:number]
-    raise HeaderError(1, f"шапка не закрыта: после свойств нужна вторая строка {FENCE}")
+    raise HeaderError(1, f"the header is not closed: a second {FENCE} line is needed after the properties")
 
 
 def parse(text: str) -> Properties:
@@ -124,18 +124,18 @@ def parse(text: str) -> Properties:
     for number, line in enumerate(lines, start=2):
         found = KEY_AND_VALUE.fullmatch(line.rstrip())
         if not found:
-            raise HeaderError(number, f"нужно «ключ: значение», а не «{line.strip()}»")
+            raise HeaderError(number, f"need «key: value», not «{line.strip()}»")
         key, value = found.groups()
         if key not in KEYS:
-            raise HeaderError(number, f"неизвестный ключ «{key}», есть: {', '.join(KEYS)}")
+            raise HeaderError(number, f"unknown key «{key}», there are: {', '.join(KEYS)}")
         if key in seen:
-            raise HeaderError(number, f"ключ «{key}» уже есть в строке {seen[key]}")
+            raise HeaderError(number, f"the key «{key}» is already on line {seen[key]}")
         seen[key] = number
         read[FIELDS[key]] = READERS[key](value)
         if read[FIELDS[key]] is None:
             raise HeaderError(number, f"{key} — {FORMS[key]}")
     if DEPENDS_ON not in seen:
-        raise HeaderError(len(lines) + 2, f"нет ключа {DEPENDS_ON} (зависимостей нет — {DEPENDS_ON}: [])")
+        raise HeaderError(len(lines) + 2, f"no key {DEPENDS_ON} (no dependencies — {DEPENDS_ON}: [])")
     return Properties(**read)
 
 

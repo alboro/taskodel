@@ -103,10 +103,10 @@ def _load_module(path: Path, label: str):
 def _own_strategy(board: Board) -> Strategy:
     path = board.project_dir / board.strategy
     if not path.is_file():
-        raise SettingsError(f"{SETTINGS_FILE}: [board] strategy — нет файла {board.strategy}")
+        raise SettingsError(f"{SETTINGS_FILE}: [board] strategy — no file {board.strategy}")
     maker = getattr(_load_module(path, board.strategy), MAKER, None)
     if not callable(maker):
-        raise SettingsError(f"{board.strategy}: нет функции {MAKER}")
+        raise SettingsError(f"{board.strategy}: no function {MAKER}")
     try:
         return maker(board.strategy_settings, board.project_dir, tuple(role.key for role in board.roles))
     except SettingsError:
@@ -125,5 +125,5 @@ def load_strategy(board: Board) -> Strategy:
         made = _own_strategy(board)
     missing = missing_answers(made)
     if missing:
-        raise SettingsError(f"{board.strategy}: стратегия не отвечает на: {', '.join(missing)}")
+        raise SettingsError(f"{board.strategy}: the strategy does not answer: {', '.join(missing)}")
     return made

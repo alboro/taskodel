@@ -115,7 +115,7 @@ def home(tmp_path, monkeypatch) -> Path:
 def no_accounts(runners, monkeypatch):
     """No keychain, no real CLI: the owner's accounts stay out of the tests."""
     monkeypatch.setattr(runners, "secret", lambda ref: None)
-    monkeypatch.setattr(runners, "claude_account", lambda access: "Claude: тестовый аккаунт")
+    monkeypatch.setattr(runners, "claude_account", lambda access: "Claude: a test account")
     monkeypatch.setattr(runners, "find_cli", lambda provider: provider)
     return runners
 

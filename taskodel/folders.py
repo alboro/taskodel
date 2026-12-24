@@ -66,16 +66,16 @@ def make_strategy(settings: Mapping[str, str], project_dir: Path, roles: tuple[s
     """The strategy over the ``[folders]`` section: a root, a backlog, a done folder and one per role."""
     for key in (*KEYS, *roles):
         if not settings.get(key, "").strip():
-            raise SettingsError(f"{SETTINGS_FILE}: [folders] {key} — нужна папка")
+            raise SettingsError(f"{SETTINGS_FILE}: [folders] {key} — a folder is required")
     for key in settings:
         if key not in (*KEYS, *roles):
-            raise SettingsError(f"{SETTINGS_FILE}: [folders] {key} — лишний ключ")
+            raise SettingsError(f"{SETTINGS_FILE}: [folders] {key} — unknown key")
     stages = {BACKLOG: settings["backlog"].strip(), DONE: settings["done"].strip()}
     stages.update({role: settings[role].strip() for role in roles})
     seen: set[str] = set()
     for folder in stages.values():
         if folder in seen:
-            raise SettingsError(f"{SETTINGS_FILE}: [folders] у двух мест одна папка {folder}")
+            raise SettingsError(f"{SETTINGS_FILE}: [folders] two places share the folder {folder}")
         seen.add(folder)
     return Folders(project_dir, settings["root"].strip(), stages, roles)
 
@@ -144,7 +144,7 @@ class Folders:
         found += self._folder(DONE).glob(f"**/{number}-*.md")
         path = next((path for path in found if path.is_file()), None)
         if path is None:
-            raise FileNotFoundError(f"нет задачи {number}")
+            raise FileNotFoundError(f"no task {number}")
         target = self._folder(place) / path.name
         if target != path:
             target.parent.mkdir(parents=True, exist_ok=True)

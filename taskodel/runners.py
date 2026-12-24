@@ -54,7 +54,8 @@ class SecretRef:
         kind, separator, name = text.partition(":")
         if not separator or kind not in SECRET_KINDS or name.split() != [name]:
             # The text is not echoed: someone may have pasted the secret itself.
-            raise ValueError("секрет называют keychain:<элемент> или env:<ПЕРЕМЕННАЯ>, самого секрета в файле нет")
+            raise ValueError("a secret is named keychain:<item> or env:<VARIABLE>, "
+                             "the secret itself is never in the file")
         return cls(kind, name)
 
     def __str__(self) -> str:
@@ -189,21 +190,21 @@ def keychain_input(user: str, service: str, token: str) -> str:
 def pin_claude(ref: SecretRef | None, read_token=getpass.getpass) -> int:
     """Store the Claude token the board runs under in the keychain item the settings name."""
     if ref is None:
-        print("в [accounts] нет claude_token — доске Claude не нужен")
+        print("[accounts] has no claude_token — the board does not need Claude")
         return 1
     if ref.kind != "keychain":
-        print(f"токен берётся из окружения ({ref.name}) — pin не нужен")
+        print(f"the token comes from the environment ({ref.name}) — no pin is needed")
         return 1
-    token = "".join(read_token("Токен из claude setup-token (ввод не виден): ").split())
+    token = "".join(read_token("The token from claude setup-token (the input is hidden): ").split())
     if not TOKEN_SHAPE.fullmatch(token):
-        print("это не токен claude setup-token (он начинается с sk-ant-) — ничего не записано")
+        print("this is not a token of claude setup-token (one begins with sk-ant-) — nothing is stored")
         return 1
     done = subprocess.run(["security", "-i"], input=keychain_input(getpass.getuser(), ref.name, token),
                           capture_output=True, text=True)
     if done.returncode != 0 or secret(ref) != token:
-        print(f"связка ключей не приняла токен: {done.stderr.strip()}", file=sys.stderr)
+        print(f"the keychain did not take the token: {done.stderr.strip()}", file=sys.stderr)
         return 1
-    print(f"токен записан в связку ключей ({ref.name}); прогоны Claude пойдут под ним")
+    print(f"the token is stored in the keychain ({ref.name}); Claude's runs will go under it")
     return 0
 
 
@@ -223,11 +224,11 @@ def codex_environment(codex_home: Path) -> dict[str, str]:
 def codex_login(codex_home: Path | None) -> int:
     """Sign in to ChatGPT in the board's own Codex profile."""
     if codex_home is None:
-        print("в [accounts] нет codex_home — доске Codex не нужен")
+        print("[accounts] has no codex_home — the board does not need Codex")
         return 1
     executable = find_cli("codex")
     if executable is None:
-        print("Codex CLI не найден", file=sys.stderr)
+        print("Codex CLI not found", file=sys.stderr)
         return 1
     try:
         codex_home.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -238,7 +239,7 @@ def codex_login(codex_home: Path | None) -> int:
 
 
 def _check_codex(executable: str, codex_home: Path) -> Readiness:
-    missing = Readiness(f"Codex: нужен вход в ChatGPT для доски — {board_command('codex-login')}")
+    missing = Readiness(f"Codex: the board needs a sign-in to ChatGPT — {board_command('codex-login')}")
     if not codex_home.is_dir():
         return missing
     environment = codex_environment(codex_home)
@@ -248,10 +249,11 @@ def _check_codex(executable: str, codex_home: Path) -> Readiness:
             capture_output=True, text=True, timeout=PROBE_TIMEOUT,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        return Readiness(f"Codex: не удалось проверить вход ({error})")
+        return Readiness(f"Codex: could not check the sign-in ({error})")
     if done.returncode != 0 or "Logged in using ChatGPT" not in done.stdout + done.stderr:
         return missing
-    return Readiness("Codex: вход через ChatGPT подтверждён для профиля доски", Access(executable, environment))
+    return Readiness("Codex: the sign-in with ChatGPT is confirmed for the board's profile",
+                     Access(executable, environment))
 
 
 def claude_account(access: Access) -> str:
@@ -262,7 +264,7 @@ def claude_account(access: Access) -> str:
         )
         seen = json.loads(done.stdout)
     except (OSError, subprocess.TimeoutExpired, ValueError):
-        return "Claude: токен закреплён, проверить аккаунт не удалось"
+        return "Claude: the token is pinned, could not check the account"
     who = seen.get("email") or seen.get("authMethod") or "?"
     org = f" ({seen['orgName']})" if seen.get("orgName") else ""
     return f"Claude: {who}{org}"
@@ -272,17 +274,18 @@ def check(provider: Provider, accounts: Accounts, *, identify: bool = False) -> 
     """Whether *provider* can run under the board's *accounts*, and how."""
     executable = find_cli(provider)
     if executable is None:
-        return Readiness(f"{provider}: CLI не найден")
+        return Readiness(f"{provider}: CLI not found")
     if provider == "codex":
         if accounts.codex_home is None:
-            return Readiness("Codex: в [accounts] нет codex_home")
+            return Readiness("Codex: [accounts] has no codex_home")
         return _check_codex(executable, accounts.codex_home)
     ref = accounts.claude_token
     if ref is None:
-        return Readiness("Claude: в [accounts] нет claude_token")
+        return Readiness("Claude: [accounts] has no claude_token")
     token = secret(ref)
     if token is None:
-        where = f"в связке ключей — {board_command('pin')}" if ref.kind == "keychain" else f"в окружении ({ref.name})"
-        return Readiness(f"Claude: токен доски недоступен {where}")
+        in_keychain = ref.kind == "keychain"
+        where = f"in the keychain — {board_command('pin')}" if in_keychain else f"in the environment ({ref.name})"
+        return Readiness(f"Claude: the board's token is not available {where}")
     access = Access(executable, claude_environment(os.environ, token))
-    return Readiness(claude_account(access) if identify else "Claude: токен доски закреплён", access)
+    return Readiness(claude_account(access) if identify else "Claude: the board's token is pinned", access)

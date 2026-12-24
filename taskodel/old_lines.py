@@ -19,10 +19,12 @@ DEPENDS_ON = re.compile(r"^\*\*Зависит от:\*\*(.*)$", re.M)
 #: The «Ждёт владельца» line: its paragraph, up to the blank line after it.
 OWNER_WAIT = re.compile(r"^\*\*Ждёт владельца:\*\*(.*?)(?:\n[ \t]*\n|\Z)", re.M | re.S)
 RAISED = "**Приоритет:**"
+#: How the «Модель» line is called where its slip is told.
+MODEL_LINE = "Модель"
 #: The «Модель» line: its paragraph, up to the blank line after it.
 MODELS = re.compile(r"^\*\*Модел[ьи]:\*\*(.*?)(?:\n[ \t]*\n|\Z)", re.M | re.S)
 REMARK = re.compile(r"\([^)]*(?:\)|\Z)")
-#: «ревьюер — fable»; a hyphen parts the two only between spaces: a preset's name may have one.
+#: «<role> — <preset>»; a hyphen parts the two only between spaces: a preset's name may have one.
 ROLE_AND_PRESET = re.compile(r"(.+?)(?:\s*[—–:]\s*|\s+-\s+)(\S+)")
 #: Where the numbers of «Зависит от» end and the explanation begins.
 EXPLANATION = re.compile(r"[(.\[]")

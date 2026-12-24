@@ -75,7 +75,8 @@ def test_a_green_gate_is_told_to_the_same_session_which_finishes_the_task(gated,
     assert len(resumed) == 1
     command, log = resumed[0]
     assert command[command.index("--resume") + 1] == "session-1"
-    assert _prompts(resumed) == ["Шлюз тестов зелёный: `echo 12 passed` прошёл. Заверши задачу по правилам своей роли."]
+    assert _prompts(resumed) == ["The test gate is green: `echo 12 passed` passed. Finish the task by your role's "
+                                 "rules: push `main` as they say."]
     assert log == "run.green.jsonl"
     assert (project.logs / "run.gate1.log").read_text(encoding="utf-8") == "12 passed\n"
     saved = state.load_state(project.logs)
@@ -94,10 +95,10 @@ def test_a_red_gate_is_fixed_by_the_same_session_and_the_gate_runs_again(gated, 
     _serve(project, daemon, settings)
 
     fix, green = _prompts(resumed)
-    assert fix.startswith("Шлюз тестов после твоей работы красный: `test -f fixed || ")
-    assert "завершился с кодом 1" in fix and "FAILED test_sum" in fix and "Попытка 1 из 2." in fix
+    assert fix.startswith("The test gate after your work is red: `test -f fixed || ")
+    assert "ended with code 1" in fix and "FAILED test_sum" in fix and "Try 1 of 2." in fix
     assert "run.gate1.log" in fix
-    assert green.startswith("Шлюз тестов зелёный")
+    assert green.startswith("The test gate is green")
     assert [log for _, log in resumed] == ["run.fix1.jsonl", "run.green.jsonl"]
     assert state.load_state(project.logs).last.fixes == 1
 
@@ -114,13 +115,14 @@ def test_a_gate_still_red_after_two_fixes_sends_the_task_to_the_role_before(gate
     _serve(project, daemon, settings)
 
     first, second, back = _prompts(resumed)
-    assert "Попытка 1 из 2." in first and "Попытка 2 из 2." in second
-    assert back.startswith("Шлюз тестов всё ещё красный после 2 починок: `echo FAILED test_sum; exit 1` "
-                           "завершился с кодом 1, весь вывод — `run.gate3.log`")
-    assert back.endswith("и верни её роли «реализатор» по правилам доски.")
+    assert "Try 1 of 2." in first and "Try 2 of 2." in second
+    assert back.startswith("The test gate is still red after 2 fixes: `echo FAILED test_sum; exit 1` "
+                           "ended with code 1, the whole output is `run.gate3.log`")
+    assert back.endswith("and send it back to the role «реализатор» by the board's rules.")
     assert (project.tasks / "3-code" / "300-a.md").exists()
     assert not (project.tasks / "5-done" / "300-a.md").exists()
-    assert "задача 300 — шлюз красный, агент задачу не вернул; демон вернул её роли «реализатор»" in capsys.readouterr().out
+    assert ("task 300 — the gate is red, the agent did not send the task back; "
+            "the daemon moved it back to the role «реализатор»") in capsys.readouterr().out
     saved = state.load_state(project.logs)
     assert (saved.last.stage, saved.returns) == ("back", {"300": 1})
     assert [path.name for path in sorted(project.logs.glob("run.gate*.log"))] == [
@@ -145,9 +147,23 @@ def test_the_agent_who_sends_a_task_back_hears_how_many_times_it_has_come_back(g
     agent.act = send_back
     _serve(project, daemon, settings)
 
-    assert _prompts(resumed)[0].endswith("Шлюз возвращает эту задачу уже 2-й раз.")
+    assert _prompts(resumed)[0].endswith("This is the 2nd time the gate sends this task back.")
     assert state.load_state(project.logs).returns == {"300": 2}
     assert (project.tasks / "3-code" / "300-a.md").exists()
+
+
+@pytest.mark.parametrize(("time", "said"), [
+    (2, "2nd"), (3, "3rd"), (4, "4th"), (11, "11th"), (12, "12th"), (13, "13th"), (21, "21st"), (22, "22nd"),
+    (103, "103rd"), (111, "111th"),
+])
+def test_the_agent_hears_which_time_the_task_comes_back(project, gate, state, time, said):
+    board = project.board()
+    record = _record(state, role="reviewer", place="4-review", gate="make test")
+
+    told = gate.back_prompt(board, board.role("reviewer"), record, 1, time - 1)
+
+    assert told.endswith(f"by the board's rules. This is the {said} time the gate sends this task back.")
+    assert gate.back_prompt(board, board.role("reviewer"), record, 1, 0).endswith("by the board's rules.")
 
 
 @pytest.mark.parametrize("to", ["4-review", "3-code", "0-backlog"])
@@ -194,8 +210,8 @@ def test_a_session_that_cannot_go_on_leaves_the_task_to_its_role(gated, daemon, 
 
     assert resumed == []
     assert (project.tasks / "4-review" / "300-a.md").exists()
-    assert "продолжить сессию нельзя (не знаю, какую сессию продолжать); демон вернул её роли «ревьюер»" \
-           in capsys.readouterr().out
+    assert ("the session cannot go on (do not know which session to go on with); "
+            "the daemon moved it back to the role «ревьюер»") in capsys.readouterr().out
 
 
 def test_codex_goes_on_with_the_session_its_log_names(gated, daemon, gate, state, settings, monkeypatch):
@@ -216,8 +232,9 @@ def test_codex_goes_on_with_the_session_its_log_names(gated, daemon, gate, state
     _serve(project, daemon, settings)
 
     command, _ = resumed[0]
-    assert command[command.index("resume"):] == ["resume", "thread-7", "Шлюз тестов зелёный: `true` прошёл. "
-                                                 "Заверши задачу по правилам своей роли."]
+    assert command[command.index("resume"):] == [
+        "resume", "thread-7",
+        "The test gate is green: `true` passed. Finish the task by your role's rules: push `main` as they say."]
     assert command[command.index("--model") + 1] == "gpt-6.2-astra"
 
 
@@ -273,10 +290,10 @@ def test_status_tells_the_gate_a_run_is_at(project, daemon, locks, state, status
     finally:
         daemon.os.close(held)
 
-    assert any(line.startswith("Прогон: 4-review, задача 300 (claude sonnet/high), шлюз тестов, идёт ")
-               and line.endswith("журнал run.gate2.log") for line in lines)
-    assert "  шлюз: `make test`, попытка 2 из 3" in lines
-    assert "Возвращены шлюзом тестов: 301 (2 раза)" in lines
+    assert any(line.startswith("Run: 4-review, task 300 (claude sonnet/high), test gate, going for ")
+               and line.endswith("log run.gate2.log") for line in lines)
+    assert "  gate: `make test`, try 2 of 3" in lines
+    assert "Sent back by the test gate: 301 (2 times)" in lines
 
 
 def test_folders_put_a_task_into_another_place(project):

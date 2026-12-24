@@ -23,11 +23,11 @@ def problems(board: Board, strategy: Strategy) -> list[str]:
         if path.is_file():
             texts.append(path.read_text(encoding="utf-8"))
         else:
-            found.append(f"нет файла правил {rule}")
+            found.append(f"no rules file {rule}")
     where = ", ".join(board.rules)
     for role in board.roles:
         if role.runs and not any(has_heading(text, role.section) for text in texts):
-            found.append(f"в правилах ({where}) нет раздела «{role.section}» (роль {role.key})")
+            found.append(f"the rules ({where}) have no section «{role.section}» (role {role.key})")
     return found
 
 
@@ -44,9 +44,9 @@ def init_board(board: Board, strategy: Strategy) -> list[str]:
 def report(found: list[str]) -> int:
     """Print what ``problems`` found; the exit code of ``check``."""
     if not found:
-        print("Настройка доски: всё на месте")
+        print("Board settings: everything is in place")
         return 0
-    print("Настройка доски — не хватает:")
+    print("Board settings — missing:")
     for problem in found:
         print(f"  {problem}")
     return 1

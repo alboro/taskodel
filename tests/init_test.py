@@ -68,18 +68,18 @@ def test_a_new_board_from_the_examples(tmp_path, home, no_accounts, settings, st
 
     out = capsys.readouterr().out.splitlines()
     folders = [board.strategy_settings[stage] for stage in board.stages]
-    assert out[:-1] == [f"создано: {board.strategy_settings['root']}/{folder}/.gitkeep" for folder in folders]
-    assert out[-1] == "Настройка доски: всё на месте"
+    assert out[:-1] == [f"made: {board.strategy_settings['root']}/{folder}/.gitkeep" for folder in folders]
+    assert out[-1] == "Board settings: everything is in place"
     made = strategy.load_strategy(board)
     lines = status.status_lines(board, made, settings.assignments(board), new / "agent.plist")
-    assert "Дальше по очереди: брать нечего" in lines
+    assert "Next in the queue: nothing to take" in lines
     assert not any("codex" in line.lower() for line in lines)
     assert board.accounts.claude_token == runners.SecretRef("keychain", "example-board-claude-token")
 
     reviewer = board.strategy_settings[board.queue_roles[0].key]
     (new / board.strategy_settings["root"] / reviewer / "1-first.md").write_text("# 1. Первая\n", encoding="utf-8")
     lines = status.status_lines(board, made, settings.assignments(board), new / "agent.plist")
-    assert f"Дальше по очереди: {reviewer}/1-first.md (раннер недоступен)" in lines
+    assert f"Next in the queue: {reviewer}/1-first.md (the runner is not available)" in lines
 
 
 def test_the_folders_strategy_makes_a_folder_for_every_stage(project):
@@ -108,7 +108,7 @@ def test_init_keeps_what_is_there(project, cli, capsys):
     assert cli.main(["init", "--project", str(project.dir)]) == 0
 
     second = capsys.readouterr().out.splitlines()[-2:]
-    assert second == ["создавать нечего", "Настройка доски: всё на месте"]
+    assert second == ["nothing to make", "Board settings: everything is in place"]
     assert keep.read_text(encoding="utf-8") == "своё"
     assert task.exists()
 
@@ -129,7 +129,7 @@ def test_the_projects_own_strategy_makes_what_it_needs(project, cli, capsys):
 
     assert cli.main(["init", "--project", str(project.dir)]) == 0
 
-    assert capsys.readouterr().out.splitlines()[0] == "создано: tracker.json"
+    assert capsys.readouterr().out.splitlines()[0] == "made: tracker.json"
     assert (project.dir / "tracker.json").exists()
     assert not (project.tasks / "0-backlog").exists()
 
@@ -143,4 +143,4 @@ def test_a_strategy_without_prepare_makes_nothing(project, cli, capsys):
                       .split("[folders]")[0])
 
     assert cli.main(["init", "--project", str(project.dir)]) == 0
-    assert capsys.readouterr().out.splitlines()[0] == "создавать нечего"
+    assert capsys.readouterr().out.splitlines()[0] == "nothing to make"

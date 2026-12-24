@@ -151,17 +151,17 @@ def test_the_lines_of_a_task_without_sections_are_moved_too(project, migration):
 
 # What cannot be moved without a guess is left as it is, with the reason.
 @pytest.mark.parametrize(("lines", "reason"), [
-    ("**Модель:** ревьер — fable.", "нет роли «ревьер»"),
-    ("**Модель:** fable", "нужно «<роль> — <пресет>»"),
-    ("**Модель:** ревьюер — fable, reviewer — opus", "роль «reviewer» названа дважды"),
-    ("**Модель:** ревьюер — fa{ble", "пресет «fa{ble»"),
-    ("**Зависит от:** 5.\n\n**Зависит от:** 6.", "строка «Зависит от» стоит дважды"),
-    ("**Модель:** ревьюер — fable.\n\n**Модели:** планировщик — codex.", "строка «Модель» стоит дважды"),
-    ("**Ждёт владельца:**", "в строке «Ждёт владельца» не сказано, чего"),
-    ("**Ждёт владельца:** ответ.\n**Приоритет:** вне порядка.", "строки слиплись в один абзац"),
-    ("**Модель:** ревьюер — fable.\n**Зависит от:** 5.", "строки слиплись в один абзац"),
-    ("Строка **Приоритет:** стоит в середине абзаца.", "«**Приоритет:**» стоит не в начале строки"),
-    ("**Зависит от:** 5.\r\n\r\nТекст.", "переводы строк"),
+    ("**Модель:** ревьер — fable.", "no role «ревьер»"),
+    ("**Модель:** fable", "need «<role> — <preset>»"),
+    ("**Модель:** ревьюер — fable, reviewer — opus", "the role «reviewer» is named twice"),
+    ("**Модель:** ревьюер — fa{ble", "the preset «fa{ble»"),
+    ("**Зависит от:** 5.\n\n**Зависит от:** 6.", "the line «Зависит от» is there twice"),
+    ("**Модель:** ревьюер — fable.\n\n**Модели:** планировщик — codex.", "the line «Модель» is there twice"),
+    ("**Ждёт владельца:**", "the line «Ждёт владельца» does not say what"),
+    ("**Ждёт владельца:** ответ.\n**Приоритет:** вне порядка.", "lines are stuck together in one paragraph"),
+    ("**Модель:** ревьюер — fable.\n**Зависит от:** 5.", "lines are stuck together in one paragraph"),
+    ("Строка **Приоритет:** стоит в середине абзаца.", "«**Приоритет:**» does not begin its line"),
+    ("**Зависит от:** 5.\r\n\r\nТекст.", "the lines end with"),
 ])
 def test_what_cannot_be_moved_safely_is_refused_with_the_reason(project, migration, lines, reason):
     with pytest.raises(migration.NotConverted, match=re.escape(reason)):
@@ -314,10 +314,10 @@ def test_a_file_the_move_does_not_understand_is_left_and_named(project, migratio
     migration.write(plan)
 
     assert plan.left == (
-        ("docs/tasks/1-spec/290-a.md", "строка «Модель»: нет роли «ревьер», есть: спецификатор, планировщик, "
+        ("docs/tasks/1-spec/290-a.md", "the line «Модель»: no role «ревьер», there are: спецификатор, планировщик, "
                                        "реализатор, ревьюер"),
-        ("docs/tasks/1-spec/291-b.md", "шапка уже есть, но с ошибкой — строка 2: неизвестный ключ «depend_on», "
-                                       "есть: depends_on, waits_for_owner, priority, models"),
+        ("docs/tasks/1-spec/291-b.md", "it has a header already, but with an error — line 2: unknown key "
+                                       "«depend_on», there are: depends_on, waits_for_owner, priority, models"),
     )
     assert [change.key for change in plan.changes] == ["docs/tasks/1-spec/292-c.md"]
     assert (kept.read_bytes(), broken.read_bytes()) == untouched
@@ -330,7 +330,7 @@ def test_a_file_that_is_not_text_is_left_and_named(project, migration):
 
     plan = migration.plan(board, project.strategy(board))
 
-    assert (plan.changes, plan.left) == ((), (("docs/tasks/1-spec/290-a.md", "файл не в UTF-8"),))
+    assert (plan.changes, plan.left) == ((), (("docs/tasks/1-spec/290-a.md", "the file is not UTF-8"),))
 
 
 def test_the_command_shows_the_move_and_writes_it_only_when_told(project, cli, capsys):
@@ -356,17 +356,17 @@ def test_the_command_shows_the_move_and_writes_it_only_when_told(project, cli, c
         "  + ---",
         "  + depends_on: []",
         "  + ---",
-        "Перенос шапок: изменится файлов — 2, уже с шапкой — 1, не разобрано — 0",
-        "Ничего не записано: это показ. Записать — та же команда с --write",
+        "The move to headers: files to change — 2, with a header already — 1, not understood — 0",
+        "Nothing is written: this only shows the move. To write it — the same command with --write",
     ]
     assert _sums(project) == untouched
 
     assert cli.main(["migrate", "--write", "--project", str(project.dir)]) == 0
 
     assert capsys.readouterr().out.splitlines() == [
-        "перенесён: docs/tasks/3-code/300-a.md",
-        "перенесён: docs/tasks/5-done/100-b.md",
-        "Перенос шапок: изменено файлов — 2, уже с шапкой — 1, не разобрано — 0",
+        "moved: docs/tasks/3-code/300-a.md",
+        "moved: docs/tasks/5-done/100-b.md",
+        "The move to headers: files changed — 2, with a header already — 1, not understood — 0",
     ]
     assert (project.tasks / "3-code" / "300-a.md").read_text(encoding="utf-8").startswith(
         "---\ndepends_on: [257, 150]\npriority: raised\n---\n# 300-a.md\n\nО зависимостях: контракты.\n\n"
@@ -374,7 +374,7 @@ def test_the_command_shows_the_move_and_writes_it_only_when_told(project, cli, c
 
     assert cli.main(["migrate", "--write", "--project", str(project.dir)]) == 0
     assert capsys.readouterr().out.splitlines() == [
-        "Перенос шапок: изменено файлов — 0, уже с шапкой — 3, не разобрано — 0",
+        "The move to headers: files changed — 0, with a header already — 3, not understood — 0",
     ]
 
 
@@ -386,22 +386,22 @@ def test_the_command_names_what_it_left_and_ends_with_an_error(project, cli, cap
     assert cli.main(["migrate", "--project", str(project.dir)]) == 1
     shown = capsys.readouterr().out.splitlines()
     assert shown[-4:] == [
-        "Не разобраны, оставлены как есть:",
-        "  docs/tasks/1-spec/290-a.md — строка «Модель»: нет роли «ревьер», есть: спецификатор, планировщик, "
+        "Not understood, left as they are:",
+        "  docs/tasks/1-spec/290-a.md — the line «Модель»: no role «ревьер», there are: спецификатор, планировщик, "
         "реализатор, ревьюер",
-        "Перенос шапок: изменится файлов — 1, уже с шапкой — 0, не разобрано — 1",
-        "Ничего не записано: это показ. Записать — та же команда с --write",
+        "The move to headers: files to change — 1, with a header already — 0, not understood — 1",
+        "Nothing is written: this only shows the move. To write it — the same command with --write",
     ]
     assert _sums(project) == untouched
 
     assert cli.main(["migrate", "--write", "--project", str(project.dir)]) == 1
 
     assert capsys.readouterr().out.splitlines() == [
-        "перенесён: docs/tasks/1-spec/292-b.md",
-        "Не разобраны, оставлены как есть:",
-        "  docs/tasks/1-spec/290-a.md — строка «Модель»: нет роли «ревьер», есть: спецификатор, планировщик, "
+        "moved: docs/tasks/1-spec/292-b.md",
+        "Not understood, left as they are:",
+        "  docs/tasks/1-spec/290-a.md — the line «Модель»: no role «ревьер», there are: спецификатор, планировщик, "
         "реализатор, ревьюер",
-        "Перенос шапок: изменено файлов — 1, уже с шапкой — 0, не разобрано — 1",
+        "The move to headers: files changed — 1, with a header already — 0, not understood — 1",
     ]
 
 
@@ -420,5 +420,5 @@ def test_a_board_with_its_own_strategy_is_not_moved(project, cli, capsys):
     assert cli.main(["migrate", "--write", "--project", str(project.dir)]) == 1
 
     told = capsys.readouterr()
-    assert told.out == "" and "своя стратегия (tasks.py)" in told.err
+    assert told.out == "" and "its own strategy (tasks.py)" in told.err
     assert task.read_bytes() == untouched

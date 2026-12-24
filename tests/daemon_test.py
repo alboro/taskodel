@@ -26,7 +26,7 @@ from tests.support import (
 def _ready(runners, access=None):
     """``runners.check`` that finds every runner ready with *access*."""
     given = access or runners.Access("/bin/agent", {})
-    return lambda provider, accounts, identify=False: runners.Readiness("Готов", given)
+    return lambda provider, accounts, identify=False: runners.Readiness("Ready", given)
 
 
 def _ended_run(daemon, state, job, lock, strategy, log="run.jsonl", process=None):
@@ -88,7 +88,7 @@ def test_claude_runs_its_model_with_its_effort_on_the_given_task(
     assert json.loads(command[command.index("--settings") + 1]) == {"outputStyle": "default"}
     assert f"docs/tasks/{folder}/300-a.md" in command[2]
     # The role named in the prompt is what the agent does.
-    assert f"Ты — {title}" in command[2]
+    assert f"You play the role «{title}»" in command[2]
 
 
 def test_the_prompt_names_the_role_its_rules_and_one_task(project, daemon):
@@ -101,9 +101,10 @@ def test_the_prompt_names_the_role_its_rules_and_one_task(project, daemon):
     prompt = daemon.role_prompt(board.role("planner"), task, board.rules, strategy.locator(task))
 
     assert prompt == (
-        "Ты — планировщик на доске задач, колонка `2-plan`. Прочти `docs/tasks/README.md`, `docs/roles.md`: "
-        "общие правила и раздел «2. Планировщик». Твоя задача — `docs/tasks/2-plan/300-a.md`; её выбрал демон "
-        "доски, другие задачи не бери. Сделай по ней работу своей роли и перенеси её по правилам доски."
+        "You play the role «планировщик» on the task board, column `2-plan`. Read `docs/tasks/README.md`, "
+        "`docs/roles.md`: the common rules and the section «2. Планировщик». Your task is "
+        "`docs/tasks/2-plan/300-a.md`; the board's daemon chose it, take no other task. Do your role's work on it "
+        "and move it by the board's rules."
     )
 
 
@@ -286,9 +287,9 @@ def test_a_run_out_of_claude_does_not_mark_the_task_and_claude_rests_until_the_r
     assert saved.limits == {"claude": activity.LimitHit(resets_at, "five_hour")}
     assert saved.stuck == {}
     lines = status.status_lines(board, strategy, assignments, project.dir / "agent.plist")
-    assert f"Лимиты: Claude — исчерпан до {daemon.reset_time(saved.limits['claude'])}, Codex — не исчерпан" in lines
-    assert f"Дальше по очереди: 2-plan/206-a.md (ждёт сброса лимита до {daemon.reset_time(saved.limits['claude'])})" \
-           in lines
+    reset = daemon.reset_time(saved.limits["claude"])
+    assert f"Limits: Claude — spent until {reset}, Codex — not spent" in lines
+    assert f"Next in the queue: 2-plan/206-a.md (waits for the limit reset until {reset})" in lines
 
     # Codex has no sign-in here: the task waits for Claude's reset.
     monkeypatch.setattr(daemon, "launch", lambda *args: pytest.fail("took a task before the reset"))
@@ -327,7 +328,7 @@ def test_a_run_out_of_codex_is_not_marked_and_its_task_is_taken_again_at_once_on
     assert saved.limits == {"codex": activity.LimitHit(expected, None)}
     assert datetime.fromtimestamp(expected).strftime("%H:%M") == "02:55"
     assert task.exists()
-    assert any(line.startswith("Лимиты: Claude — не исчерпан, Codex — исчерпан до ")
+    assert any(line.startswith("Limits: Claude — not spent, Codex — spent until ")
                for line in status.status_lines(board, strategy, assignments, project.dir / "agent.plist"))
 
 
@@ -375,8 +376,8 @@ def test_a_run_that_lost_its_connection_keeps_its_task_and_rests_the_runner_a_fe
     assert rest.window == activity.OUTAGE_WINDOW
     assert before + daemon.OUTAGE_REST_SECONDS <= rest.resets_at <= int(daemon.time.time()) + daemon.OUTAGE_REST_SECONDS
     lines = status.status_lines(board, strategy, assignments, project.dir / "agent.plist")
-    assert f"Лимиты: Claude — нет связи до {daemon.reset_time(rest)}, Codex — не исчерпан" in lines
-    assert f"Дальше по очереди: 2-plan/317-a.md (ждёт связи до {daemon.reset_time(rest)})" in lines
+    assert f"Limits: Claude — no connection until {daemon.reset_time(rest)}, Codex — not spent" in lines
+    assert f"Next in the queue: 2-plan/317-a.md (waits for the connection until {daemon.reset_time(rest)})" in lines
     assert task.exists()
 
 
@@ -410,9 +411,9 @@ def test_a_run_its_runner_broke_keeps_its_task_which_is_taken_again_at_once_on_t
     # Its agent did nothing: there is no work to go on with, and nothing was spent on the task.
     assert saved.cut == {} and saved.task_breaks == {}
     assert task.exists()
-    assert f"задача 392 — прогон Codex оборвался (код 1): {CODEX_BREAK_MESSAGE}" in capsys.readouterr().out
+    assert f"task 392 — the Codex run broke (code 1): {CODEX_BREAK_MESSAGE}" in capsys.readouterr().out
     lines = status.status_lines(board, strategy, assignments, project.dir / "agent.plist")
-    assert (f"Лимиты: Claude — не исчерпан, Codex — прогон оборвался, пробую снова после {daemon.reset_time(rest)} "
+    assert (f"Limits: Claude — not spent, Codex — the run broke, trying again after {daemon.reset_time(rest)} "
             f"({CODEX_BREAK_MESSAGE})") in lines
 
 
@@ -478,8 +479,8 @@ def test_a_task_whose_runs_broke_after_some_work_three_times_in_a_row_is_skipped
 
     assert list(saved.stuck) == ["docs/tasks/3-code/300-code.md"]
     assert saved.task_breaks == {}
-    assert (f"задача 300 — прогон оборвался 3 раза подряд после начатой работы ({CODEX_BREAK_MESSAGE}) — пропускаю, "
-            f"пока её файл не изменится") in capsys.readouterr().out
+    assert (f"task 300 — the run broke 3 times in a row after work had begun ({CODEX_BREAK_MESSAGE}) — "
+            f"skipping it until its file changes") in capsys.readouterr().out
 
 
 def test_a_break_at_the_end_of_a_run_that_moved_its_task_is_no_break(project, daemon, state, settings, runners,
@@ -532,11 +533,12 @@ def test_a_run_whose_background_work_was_stopped_says_so(
 
     assert daemon.serve(board, strategy, assignments, interval=0, once=True) == 0
 
-    assert "задача 375 — прогон оборван: фоновая работа агента не закончилась в срок" in capsys.readouterr().out
+    assert ("task 375 — the run was cut short: the agent's background work did not finish in time"
+            in capsys.readouterr().out)
     assert list(state.load_state(project.logs).stuck) == ["docs/tasks/3-code/375-queue.md"]
     lines = status.status_lines(board, strategy, assignments, project.dir / "agent.plist")
-    last = next(line for line in lines if line.startswith("Прошлый прогон: "))
-    assert "оборван: фоновая работа не закончилась в срок" in last
+    last = next(line for line in lines if line.startswith("Last run: "))
+    assert "cut short: the background work did not finish in time" in last
 
 
 def test_unavailable_claude_sends_its_roles_to_their_codex_presets(project, daemon, locks, state, settings, runners,
@@ -552,16 +554,16 @@ def test_unavailable_claude_sends_its_roles_to_their_codex_presets(project, daem
     def check(provider, accounts, identify=False):
         checked.append(provider)
         if provider == "claude":
-            return runners.Readiness("Нет токена Claude")
-        return runners.Readiness("Codex вошёл", access)
+            return runners.Readiness("No Claude token")
+        return runners.Readiness("Codex is signed in", access)
 
     def completed(job, lock, given_board, given_strategy):
         assert job.task.key == "docs/tasks/4-review/299-review.md"
         assert job.assignment.label == "codex gpt-6.2-astra/high"
         assert job.access == access
-        assert job.note.startswith("Нет токена Claude — играет codex")
+        assert job.note.startswith("No Claude token — plays on codex")
         prompt = daemon.role_prompt(job.role, job.task, given_board.rules, given_strategy.locator(job.task))
-        assert "Ты — ревьюер" in prompt and "4-review/299-review.md" in prompt
+        assert "You play the role «ревьюер»" in prompt and "4-review/299-review.md" in prompt
         assert daemon.is_held(given_board.logs, locks.BOARD_LOCK)
         return _ended_run(daemon, state, job, lock, given_strategy)
 
@@ -610,7 +612,8 @@ def test_with_both_runners_spent_a_task_waits_for_the_earliest_reset(project, da
     assert daemon.serve(board, strategy, assignments, interval=0, once=True) == 0
     assert taken == []
     lines = status.status_lines(board, strategy, assignments, project.dir / "agent.plist")
-    assert f"Дальше по очереди: 3-code/300-code.md (ждёт сброса лимита до {daemon.reset_time(codex)})" in lines
+    assert (f"Next in the queue: 3-code/300-code.md (waits for the limit reset until {daemon.reset_time(codex)})"
+            in lines)
 
     real_time = daemon.time.time
     monkeypatch.setattr(daemon.time, "time", lambda: real_time() + 3600 + daemon.RESUME_MARGIN_SECONDS + 1)
@@ -632,8 +635,8 @@ def test_a_role_with_one_runner_waits_for_its_reset(project, daemon, state, stat
 
     assert daemon.serve(board, strategy, settings.assignments(board), interval=0, once=True) == 0
     lines = status.status_lines(board, strategy, settings.assignments(board), project.dir / "agent.plist")
-    assert f"Лимиты: Claude — исчерпан до {daemon.reset_time(hit)}" in lines
-    assert f"Дальше по очереди: tasks/12-x.md (ждёт сброса лимита до {daemon.reset_time(hit)})" in lines
+    assert f"Limits: Claude — spent until {daemon.reset_time(hit)}" in lines
+    assert f"Next in the queue: tasks/12-x.md (waits for the limit reset until {daemon.reset_time(hit)})" in lines
 
 
 # Codex's own session log may tell before any run that its window is spent.
@@ -718,7 +721,7 @@ def test_a_spent_claude_selects_codex_without_another_probe(project, daemon, act
                               limits={"claude": activity.LimitHit(1796603400, "five_hour")})
 
     assert (job.task.name, job.assignment.label) == ("299-review.md", "codex gpt-6.2-astra/high")
-    assert job.note.startswith("лимит Claude исчерпан до ")
+    assert job.note.startswith("the Claude limit is spent until ")
 
 
 # The quota switch saves Claude's last per cent, but not at the price of waiting: with its
@@ -729,8 +732,8 @@ def test_with_its_codex_unavailable_the_realizator_plays_on_claude_without_a_pro
     project.task("3-code", "300-code.md", plan=True)
     project.task("2-plan", "301-plan.md")
     monkeypatch.setattr(runners, "check", lambda provider, accounts, identify=False: {
-        "claude": runners.Readiness("Готов", runners.Access("/bin/claude", {})),
-        "codex": runners.Readiness("Codex: нужен вход"),
+        "claude": runners.Readiness("Ready", runners.Access("/bin/claude", {})),
+        "codex": runners.Readiness("Codex: needs a sign-in"),
     }[provider])
     monkeypatch.setattr(activity, "probe_claude_quota", lambda *args: pytest.fail("unwanted quota probe"))
     board = project.board()
@@ -793,15 +796,15 @@ def test_the_planner_runs_beside_the_roles_that_change_the_code(project, daemon,
 
         assert [(run.task.name, run.record.lane) for run in started] == [("299-review.md", "main"),
                                                                          ("301-plan.md", "plan")]
-        assert "демон остановлен; задачи 299, 301 доработают" in capsys.readouterr().out
+        assert "the daemon is stopped; tasks 299, 301 finish their runs" in capsys.readouterr().out
         assert [record.label for record in state.load_state(project.logs).runs] == ["299", "301"]
         assert locks.held_lanes(board) == ["main", "plan"]
         lines = status.status_lines(board, strategy, assignments, project.dir / "agent.plist")
-        assert [line.split(", идёт")[0] for line in lines if line.startswith("Прогон: ")] == [
-            "Прогон: 4-review, задача 299 (claude opus/high)", "Прогон: 2-plan, задача 301 (claude opus/xhigh)",
+        assert [line.split(", going for")[0] for line in lines if line.startswith("Run: ")] == [
+            "Run: 4-review, task 299 (claude opus/high)", "Run: 2-plan, task 301 (claude opus/xhigh)",
         ]
-        assert "Полосы: main — ревьюер, реализатор; plan — планировщик" in lines
-        assert "Дальше по очереди: 3-code/300-code.md" in lines
+        assert "Lanes: main — ревьюер, реализатор; plan — планировщик" in lines
+        assert "Next in the queue: 3-code/300-code.md" in lines
 
         # A daemon started again finds both lanes busy and starts nothing.
         monkeypatch.setattr(daemon, "launch", lambda *args: pytest.fail("started a second run in a lane"))
@@ -864,8 +867,8 @@ def test_a_task_that_names_its_model_runs_on_it(project, daemon, state, status, 
     assert daemon.serve(board, strategy, assignments, interval=0, once=True) == 0
 
     assert _played(taken) == [("375-queue.md", "claude claude-fable-5-2/high")]
-    assert taken[0].note == "модель названа в задаче"
-    at = lines.index("Своя модель у задач: 1")
+    assert taken[0].note == "the task names its model"
+    at = lines.index("Tasks with a model of their own: 1")
     assert lines[at + 1] == "  4-review/375-queue.md — ревьюер: fable (claude claude-fable-5-2/high)"
 
 
@@ -888,12 +891,12 @@ def test_a_task_that_names_its_model_waits_for_it_while_the_others_go_on(project
     assert daemon.serve(board, strategy, assignments, interval=0, once=True) == 0
 
     assert _played(taken) == [("376-other.md", "codex gpt-6.2-astra/high")]
-    assert (f"Дальше по очереди: 4-review/375-queue.md (ждёт сброса лимита до {daemon.reset_time(spent)}), "
-            "4-review/376-other.md (пойдёт на Codex)") in lines
+    assert (f"Next in the queue: 4-review/375-queue.md (waits for the limit reset until {daemon.reset_time(spent)}), "
+            "4-review/376-other.md (goes to Codex)") in lines
 
 
 @pytest.mark.parametrize(("seven_day", "expected", "note"), [
-    (0.95, "codex", "остаток недельного лимита Claude 5 % < 10 %"),
+    (0.95, "codex", "left of Claude's weekly limit: 5 % < 10 %"),
     (0.85, "claude", None),
 ])
 def test_the_realizator_goes_to_codex_when_little_is_left_of_the_week(
@@ -934,8 +937,8 @@ def test_the_next_run_goes_on_with_the_work_of_a_run_cut_short(project, daemon, 
     first, second = taken
     assert (first.cut_by, second.cut_by, second.assignment.provider) == (None, "claude", "codex")
     prompt = daemon.role_prompt(second.role, second.task, board.rules, second.task.key, second.cut_by)
-    assert "Прошлый прогон этой задачи (Claude) оборвался посреди работы" in prompt
-    assert "`git diff` по её файлам и продолжи, а не начинай заново." in prompt
+    assert "The last run of this task (Claude) was cut short in the middle of its work" in prompt
+    assert "`git diff` of its files and go on, do not begin anew." in prompt
     # That run ended as usual: the task's next run begins as any other.
     assert state.load_state(project.logs).cut == {}
 
