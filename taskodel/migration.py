@@ -175,7 +175,9 @@ def _told(head: str, roles: Sequence[Role]) -> Properties:
     read = old_lines.read(head)
     if read.waits_for_owner == "":
         raise NotConverted(f"the line «{OWNER_WAIT}» does not say what the task waits for")
-    return Properties(read.depends_on, read.waits_for_owner, read.raised, _role_keys(read.models, roles))
+    return Properties(
+        read.depends_on, read.waits_for_owner, raised=read.raised, models=_role_keys(read.models, roles),
+    )
 
 
 def _without_old_lines(head: str) -> str:

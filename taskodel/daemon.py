@@ -54,26 +54,23 @@ def runnable_job(
     readiness: dict[runners.Provider, runners.Readiness], *, limits: dict[str, activity.LimitHit] | None = None,
     lane: str | None = None, running: Sequence[RunRecord] = (), cut: Mapping[str, str] | None = None,
 ) -> RunnableJob | None:
-    """The first task, role by role from the end of the board, that one of its role's runners can take now.
+    """The first task in the order of ``queue.queue``, that one of its role's runners can take now.
 
     Only the roles of *lane*, when it is given; a task one of the runs *running* is busy with is passed over.
     A task that names its own model waits for that model while the role's next tasks go on. *cut*: the
     tasks whose last run ended on a limit midway (label → its runner).
     """
     available = Availability(board, limits if limits is not None else {}, readiness)
-    for role in board.queue_roles:
-        if lane is not None and role.lane != lane:
+    for role, task in queue.queue(board, strategy, stuck, lane):
+        if in_flight(task, running):
             continue
-        for task in queue.takeable(board, strategy, role, stuck):
-            if in_flight(task, running):
-                continue
-            usual = assignments[role.key]
-            wanted = queue.assignment(board, role, task, usual)
-            chosen = selection(wanted, available)
-            if chosen is not None:
-                assignment, access, note = chosen
-                note = note if wanted is usual else "the task names its model"
-                return RunnableJob(role, task, assignment, access, note, (cut or {}).get(task.label))
+        usual = assignments[role.key]
+        wanted = queue.assignment(board, role, task, usual)
+        chosen = selection(wanted, available)
+        if chosen is not None:
+            assignment, access, note = chosen
+            note = note if wanted is usual else "the task names its model"
+            return RunnableJob(role, task, assignment, access, note, (cut or {}).get(task.label))
     return None
 
 

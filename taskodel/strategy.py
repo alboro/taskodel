@@ -42,6 +42,8 @@ class Task:
     #: What the task waits for from the owner; ``None`` — nothing.
     owner_wait: str | None = None
     raised: bool = False
+    #: Taken only when no role of the lane has another task.
+    low: bool = False
     depends_on: tuple[int, ...] = ()
     #: Who a person wants to play the task: the role's key → the preset's name, unchecked
     #: (``queue.named_models`` checks them).

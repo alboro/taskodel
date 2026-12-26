@@ -102,11 +102,24 @@ def next_task(board: Board, strategy: Strategy, role: Role, stuck: Mapping[str, 
     return next(takeable(board, strategy, role, stuck), None)
 
 
-def queue(board: Board, strategy: Strategy, stuck: Mapping[str, str]) -> Iterator[tuple[Role, Task]]:
-    """Every task the board may take, in the order it takes them."""
+def queue(
+    board: Board, strategy: Strategy, stuck: Mapping[str, str], lane: str | None = None,
+) -> Iterator[tuple[Role, Task]]:
+    """Every task the board (or one *lane* of it) may take, in the order it takes them.
+
+    The end of the board first; a low task only after the others of every role: it is for the hours
+    when there is nothing else.
+    """
+    low: list[tuple[Role, Task]] = []
     for role in board.queue_roles:
+        if lane is not None and role.lane != lane:
+            continue
         for task in takeable(board, strategy, role, stuck):
-            yield role, task
+            if task.low:
+                low.append((role, task))
+            else:
+                yield role, task
+    yield from low
 
 
 def next_job(board: Board, strategy: Strategy, stuck: Mapping[str, str]) -> tuple[Role, Task] | None:

@@ -79,6 +79,21 @@ def test_the_board_takes_review_first_then_code_then_plans(project, queue):
     assert (role.key, task.number) == ("realizator", 290)
 
 
+# A low task is for the hours when the board has nothing else: the usual order, the end of the board first,
+# holds among the others, and only after all of them among the low ones.
+def test_a_low_task_waits_until_no_role_has_another(project, queue):
+    project.headed("4-review", "72-old.md", "depends_on: []\npriority: low")
+    project.headed("3-code", "74-old.md", "depends_on: []\npriority: low", plan=True)
+    plan = project.headed("2-plan", "80-new.md")
+    board = project.board()
+
+    assert [task.number for _, task in queue.queue(board, project.strategy(board), {})] == [80, 72, 74]
+
+    plan.unlink()
+    role, task = queue.next_job(board, project.strategy(board), {})
+    assert (role.key, task.number) == ("reviewer", 72)
+
+
 def test_nothing_to_take_is_no_job(project, queue):
     project.task("4-review", "279-a.md", "**Зависит от:** —\n\n**Ждёт владельца:** выкат.")
     project.task("1-spec", "300-b.md", "**Зависит от:** —")
@@ -217,7 +232,7 @@ def test_a_task_with_a_slip_in_its_header_is_not_taken(project, queue):
 
     assert [task.number for task in queue.takeable(board, strategy, board.role("reviewer"), {})] == [376]
     assert [(role.key, task.number, task.fault) for role, task in queue.faulty(board, strategy)] == [
-        ("specifier", 290, "line 3: priority — only raised; an ordinary task — no key"),
+        ("specifier", 290, "line 3: priority — raised or low; an ordinary task — no key"),
         ("reviewer", 375, "line 2: unknown key «depend_on», there are: depends_on, waits_for_owner, priority, "
                           "models"),
     ]

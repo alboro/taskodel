@@ -219,6 +219,17 @@ def test_raised_tasks_of_the_header_go_before_the_others(project):
     assert [(task.label, task.raised) for task in tasks] == [("label", False), ("290", True), ("287", False)]
 
 
+def test_low_tasks_of_the_header_go_after_the_others(project):
+    project.headed("4-review", "72-a.md", "depends_on: []\npriority: low")
+    project.headed("4-review", "80-b.md")
+    project.headed("4-review", "90-c.md", "depends_on: []\npriority: raised")
+
+    tasks = project.strategy().tasks("reviewer")
+
+    assert [(task.label, task.raised, task.low) for task in tasks] == [
+        ("90", True, False), ("80", False, False), ("72", False, True)]
+
+
 # A person puts a raw task straight into a role's folder and writes no header: it is taken as it is,
 # and its text is words, not properties.
 def test_a_raw_task_needs_no_header(project):

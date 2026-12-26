@@ -65,9 +65,9 @@ def told(text: str, numbered: bool) -> Told:
     return Told(Properties())
 
 
-def _sort_key(task: Task) -> tuple[bool, bool, int, str]:
-    # A raw task first (a person put it straight in), then the raised ones, then by number.
-    return (task.number is not None, not task.raised, task.number or 0, task.name)
+def _sort_key(task: Task) -> tuple[bool, bool, bool, int, str]:
+    # A raw task first (a person put it straight in), then the raised ones, then by number, the low ones last.
+    return (task.number is not None, not task.raised, task.low, task.number or 0, task.name)
 
 
 def make_strategy(settings: Mapping[str, str], project_dir: Path, roles: tuple[str, ...]) -> Folders:
@@ -114,6 +114,7 @@ class Folders:
             name=path.name,
             owner_wait=read.properties.waits_for_owner,
             raised=read.properties.raised,
+            low=read.properties.low,
             depends_on=read.properties.depends_on,
             models=read.properties.models,
             fault=read.fault,

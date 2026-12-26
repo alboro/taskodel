@@ -27,8 +27,8 @@ from dataclasses import dataclass
 #: The line that opens the header and the line that closes it.
 FENCE = "---"
 DEPENDS_ON, WAITS_FOR_OWNER, PRIORITY, MODELS = KEYS = ("depends_on", "waits_for_owner", "priority", "models")
-#: The one value of ``priority``.
-RAISED = "raised"
+#: The values of ``priority``: before the others, and only when there is nothing else.
+RAISED, LOW = "raised", "low"
 KEY_AND_VALUE = re.compile(r"([^\s:]+):[ \t]+(\S.*)")
 NUMBER = r"(?:0|[1-9]\d*)"
 NUMBERS = re.compile(rf"\[\s*(?:{NUMBER}(?:\s*,\s*{NUMBER})*\s*)?\]")
@@ -43,7 +43,7 @@ FORMS = {
     DEPENDS_ON: "a list of task numbers in square brackets: [366, 381]; no dependencies — []",
     WAITS_FOR_OWNER: 'what the task waits for, one line in double quotes: "the answer to question 3" '
                      '(a quote inside is \\", a backslash \\\\); it does not wait — no key',
-    PRIORITY: f"only {RAISED}; an ordinary task — no key",
+    PRIORITY: f"{RAISED} or {LOW}; an ordinary task — no key",
     MODELS: "pairs «role key: preset» in braces: {reviewer: fable}; no model of its own — no key",
 }
 
@@ -65,6 +65,7 @@ class Properties:
     #: What the task waits for from the owner; ``None`` — nothing.
     waits_for_owner: str | None = None
     raised: bool = False
+    low: bool = False
     #: Role key → preset, in the order of the header, unchecked against the board's settings.
     models: tuple[tuple[str, str], ...] = ()
 
@@ -84,8 +85,8 @@ def _waits_for_owner(value: str) -> str | None:
     return said if said.strip() else None
 
 
-def _raised(value: str) -> bool | None:
-    return True if value == RAISED else None
+def _priority(value: str) -> str | None:
+    return value if value in (RAISED, LOW) else None
 
 
 def _models(value: str) -> tuple[tuple[str, str], ...] | None:
@@ -102,9 +103,9 @@ def _models(value: str) -> tuple[tuple[str, str], ...] | None:
 
 
 #: Key → the reader of its value; ``None`` from a reader — the value has another form.
-READERS = {DEPENDS_ON: _depends_on, WAITS_FOR_OWNER: _waits_for_owner, PRIORITY: _raised, MODELS: _models}
+READERS = {DEPENDS_ON: _depends_on, WAITS_FOR_OWNER: _waits_for_owner, PRIORITY: _priority, MODELS: _models}
 #: Key → the field of ``Properties`` it fills.
-FIELDS = {DEPENDS_ON: "depends_on", WAITS_FOR_OWNER: "waits_for_owner", PRIORITY: "raised", MODELS: "models"}
+FIELDS = {DEPENDS_ON: "depends_on", WAITS_FOR_OWNER: "waits_for_owner", PRIORITY: "priority", MODELS: "models"}
 
 
 def _header_lines(text: str) -> list[str]:
@@ -136,7 +137,8 @@ def parse(text: str) -> Properties:
             raise HeaderError(number, f"{key} — {FORMS[key]}")
     if DEPENDS_ON not in seen:
         raise HeaderError(len(lines) + 2, f"no key {DEPENDS_ON} (no dependencies — {DEPENDS_ON}: [])")
-    return Properties(**read)
+    priority = read.pop(FIELDS[PRIORITY], None)
+    return Properties(**read, raised=priority == RAISED, low=priority == LOW)
 
 
 def render(properties: Properties) -> str:
@@ -147,6 +149,8 @@ def render(properties: Properties) -> str:
         lines.append(f'{WAITS_FOR_OWNER}: "{escaped}"')
     if properties.raised:
         lines.append(f"{PRIORITY}: {RAISED}")
+    elif properties.low:
+        lines.append(f"{PRIORITY}: {LOW}")
     if properties.models:
         lines.append(f"{MODELS}: {{{', '.join(f'{role}: {preset}' for role, preset in properties.models)}}}")
     return "\n".join([FENCE, *lines, FENCE, ""])

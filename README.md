@@ -220,7 +220,7 @@ models: {reviewer: fable}
 |---|---|---|
 | `depends_on` | task numbers in square brackets, commas between them; `[]` for none | the tasks this one depends on (see `deps_reached`). Always there |
 | `waits_for_owner` | one line in double quotes; inside them a quote is `\"` and a backslash `\\` | what the task waits for from the owner. While the key is there, the queue does not take the task; `status` lists such tasks apart. No key: it does not wait |
-| `priority` | `raised` | the task is raised and taken before the others. No key: an ordinary task |
+| `priority` | `raised` or `low` | `raised`: taken before the others of its role. `low`: taken only when no role of the lane has another task to take. No key: an ordinary task |
 | `models` | pairs `<role key>: <preset>` in braces, commas between them | the presets that play this task instead of the roles' defaults. A role is called by its key in `taskodel.ini` (`reviewer`), never by its title; a preset by its name there, never by a model, so a new version of the model is one edit there. See «A task's own model» below. No key: the roles' own presets |
 
 The header holds data only. Why the task depends on another, the owner's words about

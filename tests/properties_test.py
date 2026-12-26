@@ -124,8 +124,15 @@ def test_the_owner_s_wait_is_one_quoted_line_that_says_what_is_awaited(propertie
     assert fault.line == 3 and fault.problem.startswith("waits_for_owner — ")
 
 
+def test_a_low_priority_is_read_and_written_back(properties):
+    low = properties.parse("---\ndepends_on: [68]\npriority: low\n---\n# 72. Old suites\n")
+
+    assert (low.raised, low.low) == (False, True)
+    assert properties.render(low) == "---\ndepends_on: [68]\npriority: low\n---\n"
+
+
 @pytest.mark.parametrize("value", ["high", "Raised", "raised!", "вне порядка", '"raised"', "true", "1"])
-def test_the_only_priority_is_raised(properties, value):
+def test_a_priority_is_raised_or_low(properties, value):
     fault = _fault(properties, f"depends_on: []\npriority: {value}")
 
     assert fault.line == 3 and fault.problem.startswith("priority — ")
