@@ -60,6 +60,12 @@ class RunRecord:
     fixes: int = 0
     #: The role's gate when the run began: a run checks only the gate its agent's rules were written for.
     gate: str | None = None
+    #: The task's epic when the run began (``None`` — it is in none), and the role's gate for a task whose epic
+    #: has other tasks to do (``None`` — such a task has no gate).
+    epic: str | None = None
+    epic_gate: str | None = None
+    #: The gate the run is at (or was last at) is the epic's own, not the whole one: nothing is pushed after it.
+    partial: bool = False
 
 
 @dataclass

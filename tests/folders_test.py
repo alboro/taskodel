@@ -262,7 +262,7 @@ def test_a_slip_in_the_header_is_the_fault_of_the_task(project, name, numbered):
     [task] = project.strategy().tasks("reviewer")
 
     assert task.fault == ("line 2: unknown key «depend_on», there are: depends_on, waits_for_owner, priority, "
-                          "models")
+                          "models, epic")
     assert (task.depends_on, task.owner_wait, task.raised, task.models, task.old_header) == ((), None, False, (), False)
     assert (task.number is not None) is numbered
 

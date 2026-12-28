@@ -46,6 +46,11 @@ def role_prompt(role: Role, task: Task, rules: Sequence[str], locator: str, cut_
         f"the common rules and the section «{role.section}». Your task is `{locator}`; the board's daemon "
         f"chose it, take no other task. Do your role's work on it and move it by the board's rules."
     )
+    if task.epic and role.gate:
+        told += (
+            f" The task is a part of the epic «{task.epic}»: while the epic has other tasks to do, its work is "
+            f"not pushed and the whole test gate does not run; the epic's last task passes it for them all."
+        )
     if cut_by:
         told += (
             f" The last run of this task ({runners.NAMES.get(cut_by, cut_by)}) was cut short in the middle of its "
@@ -130,7 +135,7 @@ def launch(job: RunnableJob, lock: int, board: Board, strategy: Strategy) -> Run
         role=role.key, place=task.place, task=task.key, label=task.label, fingerprint=fingerprint,
         provider=assignment.provider, model=assignment.model, effort=assignment.effort,
         pid=process.pid, log=log.name, started=now(), lane=role.lane, number=task.number, session=session,
-        gate=role.gate,
+        gate=role.gate, epic=task.epic, epic_gate=role.epic_gate,
     )
     return Run(role, task, process, lock, record)
 

@@ -11,10 +11,11 @@ line of the file::
     waits_for_owner: "what exactly"
     priority: raised
     models: {reviewer: fable}
+    epic: fast-tests
     ---
     # 390. What should come out
 
-Four keys and one form of value for each, read strictly: an unknown key, another form of a value or
+Five keys and one form of value for each, read strictly: an unknown key, another form of a value or
 a header that is not closed is an error that names its line, so a slip never passes for «no
 dependencies». The forms are a small part of YAML, read here without a YAML library.
 """
@@ -26,7 +27,9 @@ from dataclasses import dataclass
 
 #: The line that opens the header and the line that closes it.
 FENCE = "---"
-DEPENDS_ON, WAITS_FOR_OWNER, PRIORITY, MODELS = KEYS = ("depends_on", "waits_for_owner", "priority", "models")
+DEPENDS_ON, WAITS_FOR_OWNER, PRIORITY, MODELS, EPIC = KEYS = (
+    "depends_on", "waits_for_owner", "priority", "models", "epic",
+)
 #: The values of ``priority``: before the others, and only when there is nothing else.
 RAISED, LOW = "raised", "low"
 KEY_AND_VALUE = re.compile(r"([^\s:]+):[ \t]+(\S.*)")
@@ -38,6 +41,8 @@ ESCAPED = re.compile(r'\\(["\\])')
 ROLE_KEY = re.compile(r"[a-z][a-z0-9_]*")
 PRESET = re.compile(r"\w[\w.-]*")
 PAIRS = re.compile(r"\{(.+)\}")
+#: The name of an epic: what its tasks have in common in their headers.
+EPIC_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 FORMS = {
     DEPENDS_ON: "a list of task numbers in square brackets: [366, 381]; no dependencies — []",
@@ -45,6 +50,8 @@ FORMS = {
                      '(a quote inside is \\", a backslash \\\\); it does not wait — no key',
     PRIORITY: f"{RAISED} or {LOW}; an ordinary task — no key",
     MODELS: "pairs «role key: preset» in braces: {reviewer: fable}; no model of its own — no key",
+    EPIC: "the name of the epic the task is a part of, Latin lowercase letters, digits, - and _: fast-tests; "
+          "a task of no epic — no key",
 }
 
 
@@ -68,6 +75,8 @@ class Properties:
     low: bool = False
     #: Role key → preset, in the order of the header, unchecked against the board's settings.
     models: tuple[tuple[str, str], ...] = ()
+    #: The epic the task is a part of (``gate.py``: its tasks are tested as a whole and pushed once); ``None`` — none.
+    epic: str | None = None
 
 
 def has_header(text: str) -> bool:
@@ -102,10 +111,18 @@ def _models(value: str) -> tuple[tuple[str, str], ...] | None:
     return tuple(named)
 
 
+def _epic(value: str) -> str | None:
+    return value if EPIC_NAME.fullmatch(value) else None
+
+
 #: Key → the reader of its value; ``None`` from a reader — the value has another form.
-READERS = {DEPENDS_ON: _depends_on, WAITS_FOR_OWNER: _waits_for_owner, PRIORITY: _priority, MODELS: _models}
+READERS = {
+    DEPENDS_ON: _depends_on, WAITS_FOR_OWNER: _waits_for_owner, PRIORITY: _priority, MODELS: _models, EPIC: _epic,
+}
 #: Key → the field of ``Properties`` it fills.
-FIELDS = {DEPENDS_ON: "depends_on", WAITS_FOR_OWNER: "waits_for_owner", PRIORITY: "priority", MODELS: "models"}
+FIELDS = {
+    DEPENDS_ON: "depends_on", WAITS_FOR_OWNER: "waits_for_owner", PRIORITY: "priority", MODELS: "models", EPIC: "epic",
+}
 
 
 def _header_lines(text: str) -> list[str]:
@@ -153,4 +170,6 @@ def render(properties: Properties) -> str:
         lines.append(f"{PRIORITY}: {LOW}")
     if properties.models:
         lines.append(f"{MODELS}: {{{', '.join(f'{role}: {preset}' for role, preset in properties.models)}}}")
+    if properties.epic is not None:
+        lines.append(f"{EPIC}: {properties.epic}")
     return "\n".join([FENCE, *lines, FENCE, ""])

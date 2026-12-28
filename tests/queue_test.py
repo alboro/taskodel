@@ -234,7 +234,7 @@ def test_a_task_with_a_slip_in_its_header_is_not_taken(project, queue):
     assert [(role.key, task.number, task.fault) for role, task in queue.faulty(board, strategy)] == [
         ("specifier", 290, "line 3: priority — raised or low; an ordinary task — no key"),
         ("reviewer", 375, "line 2: unknown key «depend_on», there are: depends_on, waits_for_owner, priority, "
-                          "models"),
+                          "models, epic"),
     ]
     assert queue.blocked(board, strategy) == [] and queue.waiting_for_owner(board, strategy) == []
 

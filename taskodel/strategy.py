@@ -48,6 +48,9 @@ class Task:
     #: Who a person wants to play the task: the role's key → the preset's name, unchecked
     #: (``queue.named_models`` checks them).
     models: tuple[tuple[str, str], ...] = ()
+    #: The epic the task is a part of: the test gate tests an epic as a whole, once its last task is done
+    #: (``gate.py``); ``None`` — none.
+    epic: str | None = None
     #: What is wrong with the way the task tells its properties (``folders``: a slip in its header, with
     #: the line): nobody takes such a task, and ``status`` names it; ``None`` — nothing.
     fault: str | None = None

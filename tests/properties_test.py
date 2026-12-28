@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 alboro <alboro@users.noreply.github.com>
 
-"""The properties header of a task file: four keys between two ``---`` lines, read strictly.
+"""The properties header of a task file: five keys between two ``---`` lines, read strictly.
 
 A task's data stands apart from the words about it, and a slip in the data is told, never guessed.
 """
@@ -80,7 +80,7 @@ def test_a_header_is_there_when_the_first_line_of_the_file_opens_it(properties, 
 # A typo in a key must not turn into «no dependencies»: the line is named.
 @pytest.mark.parametrize(("header", "line", "words"), [
     ("depend_on: [5]", 2, "unknown key «depend_on»"),
-    ("depends_on: []\nepic: stress", 3, "unknown key «epic»"),
+    ("depends_on: []\nsprint: 3", 3, "unknown key «sprint»"),
     ("depends_on: []\nDepends_on: [5]", 3, "unknown key «Depends_on»"),
     ("depends_on: []\nзависит от: 5", 3, "need «key: value»"),
     ("depends_on:", 2, "need «key: value»"),

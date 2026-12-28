@@ -20,7 +20,7 @@ BOARD_KEYS = ("project", "strategy", "rules", "logs", "branch", "remote")
 ACCOUNT_KEYS = ("claude_token", "codex_home")
 ROLE_KEYS = (
     "title", "deps_reached", "needs_section", "lane", "default", "preset.<name>", "quota_below", "week_below",
-    "quota_switch_to", "gate",
+    "quota_switch_to", "gate", "epic_gate",
 )
 #: Words a role key may not be: the places of the board and the options of ``bin/taskodel``.
 RESERVED_ROLE_KEYS = ("backlog", "done", "root", "project", "interval", "once", "write", "help")
@@ -58,6 +58,8 @@ class Role:
     lane: str = DEFAULT_LANE
     #: The test gate (``gate.py``): the command the role's work must pass once its task has moved on.
     gate: str | None = None
+    #: The gate of a task whose epic has other tasks to do, in place of ``gate``; ``None`` — such a task has no gate.
+    epic_gate: str | None = None
 
     @property
     def section(self) -> str:
@@ -218,12 +220,15 @@ def _role(key: str, number: int, given: Mapping[str, str]) -> Role:
     gate = given.get("gate", "").strip() or None
     if "gate" in given and (gate is None or not presets):
         raise _fail(section, "gate", "the tests' command, only for a role the daemon plays (one with preset.*)")
+    epic_gate = given.get("epic_gate", "").strip() or None
+    if "epic_gate" in given and (epic_gate is None or gate is None):
+        raise _fail(section, "epic_gate", "the tests' command for a task of an unfinished epic, only together with gate")
     return Role(
         key=key, title=_need(section, given, "title"), number=number, presets=presets, default=default,
         quota=_quota(section, given, presets),
         deps_reached=given.get("deps_reached", "").strip() or None,
         needs_section=given.get("needs_section", "").strip() or None,
-        lane=lane, gate=gate,
+        lane=lane, gate=gate, epic_gate=epic_gate,
     )
 
 

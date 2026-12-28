@@ -117,6 +117,7 @@ class Folders:
             low=read.properties.low,
             depends_on=read.properties.depends_on,
             models=read.properties.models,
+            epic=read.properties.epic,
             fault=read.fault,
             old_header=read.old_header,
         )

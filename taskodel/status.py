@@ -199,6 +199,29 @@ def _slips_and_old_headers(board: Board, strategy: Strategy) -> list[str]:
     return lines
 
 
+def _epic_lines(board: Board, strategy: Strategy) -> list[str]:
+    """The epics that still have tasks to do: how many of each are done, and where the others lie."""
+    left: dict[str, dict[str, list[str]]] = {}
+    finished: list[str] = []
+    for stage in board.stages:
+        try:
+            tasks = strategy.tasks(stage)
+        except Exception:  # a project's own strategy that keeps no list of this place
+            continue
+        for task in tasks:
+            if task.epic and stage == DONE:
+                finished.append(task.epic)
+            elif task.epic:
+                left.setdefault(task.epic, {}).setdefault(task.place, []).append(task.label)
+    lines = [f"Epics not finished: {len(left)}"] if left else []
+    for epic, places in left.items():
+        done = finished.count(epic)
+        total = done + sum(len(labels) for labels in places.values())
+        where = "; ".join(f"{place}: {', '.join(labels)}" for place, labels in places.items())
+        lines.append(f"  {epic} — {done} of {total} tasks done; left — {where}")
+    return lines
+
+
 def painted(lines: list[str]) -> list[str]:
     """*lines* for a terminal: the label of each top-level line stands out, «Run» and «Waiting for the owner» most."""
     shown = []
@@ -266,7 +289,12 @@ def status_lines(
         log = record.step_log or record.log
         lines.append(f"{RUN}: {_run_name(record)}{stage}, going for {_since(record.started)}, log {log}")
         if record.stage == gate.GATE:
-            lines.append(f"  gate: `{record.gate}`, try {record.fixes + 1} of {gate.FIX_TRIES + 1}")
+            epic = ""
+            if record.partial:
+                epic = f", the epic «{record.epic}» has other tasks to do: its own gate, no push"
+            elif record.epic:
+                epic = f", for the whole epic «{record.epic}»"
+            lines.append(f"  gate: `{gate.gate_command(record)}`, try {record.fixes + 1} of {gate.FIX_TRIES + 1}{epic}")
         elif (logs / log).exists():
             now = activity.activity(logs / log, record.provider)
             use = use or now.subscription
@@ -316,6 +344,7 @@ def status_lines(
     owner = queue.waiting_for_owner(board, strategy)
     lines.append(f"{OWNER}: {len(owner) or NONE}")
     lines.extend(f"  {task.place}/{task.name} — {_shown_wait(task)}" for _, task in owner)
+    lines.extend(_epic_lines(board, strategy))
 
     if use is not None:
         lines.append(_subscription_line(use))

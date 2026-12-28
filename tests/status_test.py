@@ -316,7 +316,7 @@ def test_status_names_the_file_and_the_line_of_a_slip_in_a_header(project, setti
     at = lines.index("Error in the header, the task is not taken: 2")
     assert lines[at + 1].startswith("  1-spec/290-b.md — line 3: waits_for_owner — ")
     assert lines[at + 2] == ("  4-review/287-a.md — line 2: unknown key «depend_on», there are: depends_on, "
-                             "waits_for_owner, priority, models")
+                             "waits_for_owner, priority, models, epic")
     assert "Next in the queue: 4-review/288-c.md (the runner is not available)" in lines
     assert "Waiting for the owner: none" in lines
 

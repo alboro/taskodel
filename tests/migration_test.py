@@ -317,7 +317,8 @@ def test_a_file_the_move_does_not_understand_is_left_and_named(project, migratio
         ("docs/tasks/1-spec/290-a.md", "the line «Модель»: no role «ревьер», there are: спецификатор, планировщик, "
                                        "реализатор, ревьюер"),
         ("docs/tasks/1-spec/291-b.md", "it has a header already, but with an error — line 2: unknown key "
-                                       "«depend_on», there are: depends_on, waits_for_owner, priority, models"),
+                                       "«depend_on», there are: depends_on, waits_for_owner, priority, models, "
+                                       "epic"),
     )
     assert [change.key for change in plan.changes] == ["docs/tasks/1-spec/292-c.md"]
     assert (kept.read_bytes(), broken.read_bytes()) == untouched

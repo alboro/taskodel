@@ -107,9 +107,12 @@ def _ended(state: State, run: Run, stuck: dict[str, str], board: Board, strategy
         return gate.session_ended(state, run, stuck, board, strategy, limited, watched)
     if limited is None and record.gate and gate.went_on(board, strategy, record):
         try:
-            return gate.start_gate(state, run, board)
+            going = gate.start_gate(state, run, board, strategy)
         except OSError as error:
             gate.put(board, strategy, record, run.role.key, f"the gate did not start ({error})")
+        else:
+            if going is not None:
+                return going
     done(state, run, stuck, strategy, watched, limited, seen)
     return None
 

@@ -15,6 +15,12 @@ daemon moves the task there itself if the agent did not.
 A session that cannot go on (its runner is spent or not ready, its id is unknown, it ended
 on a limit) leaves the task to a fresh run of its own role: the daemon puts the task back
 into that role's place.
+
+An epic is tested as a whole. A task names its epic in its header (``epic``); while other
+tasks of the epic are not done, its run passes the role's ``epic_gate`` instead (a quick
+command: the tests the task touched, say), or no gate when the role has none, and nothing
+is pushed. The run of the epic's last task passes ``gate`` itself: one whole run of the
+tests for all the epic's work, and the push after it.
 """
 
 from __future__ import annotations
@@ -50,6 +56,28 @@ GATE_SHELL = 'sh -c "$1" >"$2" 2>&1; echo $? >"$3"'
 def stem(record: RunRecord) -> str:
     """The run's log name without its extension: the stages' logs are named after it."""
     return record.log.rsplit(".", 1)[0]
+
+
+def epic_left(board: Board, strategy: Strategy, record: RunRecord) -> tuple[str, ...]:
+    """The other tasks of the run's epic that are not done yet: their labels, from the start of the board.
+
+    A task in the backlog holds its epic open too: the epic ends when every task that names it is done.
+    """
+    if not record.epic:
+        return ()
+    left: list[str] = []
+    for stage in board.stages[:-1]:
+        try:
+            tasks = strategy.tasks(stage)
+        except Exception:  # a project's own strategy that keeps no list of this place
+            continue
+        left += [task.label for task in tasks if task.epic == record.epic and task.label != record.label]
+    return tuple(dict.fromkeys(left))
+
+
+def gate_command(record: RunRecord) -> str | None:
+    """The command of the gate the run is at: the epic's own while the epic has other tasks to do."""
+    return record.epic_gate if record.partial else record.gate
 
 
 def gate_log(record: RunRecord) -> str:
@@ -91,7 +119,7 @@ def start(board: Board, record: RunRecord, lock: int) -> subprocess.Popen:
     code.unlink(missing_ok=True)
     # The daemon's own environment: the agent's account stays out of the project's tests.
     return subprocess.Popen(
-        ["/bin/sh", "-c", GATE_SHELL, "taskodel-gate", record.gate, str(output), str(code)],
+        ["/bin/sh", "-c", GATE_SHELL, "taskodel-gate", gate_command(record), str(output), str(code)],
         cwd=board.project_dir, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         env=dict(os.environ), start_new_session=True, pass_fds=(lock,),
     )
@@ -138,27 +166,45 @@ def _ordinal(number: int) -> str:
 
 
 def fix_prompt(record: RunRecord, code: int | None, tail: str) -> str:
+    """What the agent hears when the gate is red. The gate of an epic's last task tested all the epic's work:
+    what fails may come from any of its tasks, and is this run's to fix."""
+    gate, others = "The test gate", "Do not fix a test of another task: write that it fails."
+    if record.partial:
+        gate = f"The gate of the epic «{record.epic}»"
+    elif record.epic:
+        gate = f"The test gate of the whole epic «{record.epic}»"
+        others = ("It tested the work of every task of the epic: fix what fails in any of them. Do not fix a test "
+                  "of a task outside the epic: write that it fails.")
     return (
-        f"The test gate after your work is red: `{record.gate}` {_told(code)}. The end of its output:\n\n"
+        f"{gate} after your work is red: `{gate_command(record)}` {_told(code)}. The end of its output:\n\n"
         f"```\n{tail}\n```\n\n"
         f"The whole output is `{gate_log(record)}` in the board's logs. Fix it by your role's rules; leave the task "
-        f"where it lies: the gate will be run again. Do not fix a test of another task: write that it fails. "
+        f"where it lies: the gate will be run again. {others} "
         f"Try {record.fixes + 1} of {FIX_TRIES}."
     )
 
 
-def green_prompt(board: Board, record: RunRecord) -> str:
+def green_prompt(board: Board, record: RunRecord, left: tuple[str, ...] = ()) -> str:
     """What the agent hears when the gate is green: the state, and the action it opens — the push of the
     board's branch, where the role's rules have one. The rules of a board may quote the daemon in another
-    language, so the words name the action themselves; a board whose rules do not push is not told to."""
-    return (f"The test gate is green: `{record.gate}` passed. Finish the task by your role's rules: "
+    language, so the words name the action themselves; a board whose rules do not push is not told to.
+
+    A task of an epic that has other tasks to do (*left*) is finished without the push: the epic's last
+    task passes the whole gate, and its push takes the work of them all."""
+    if record.partial:
+        return (f"The gate of the epic «{record.epic}» is green: `{record.epic_gate}` passed. The epic has other "
+                f"tasks to do: {', '.join(left)}. Finish the task by your role's rules, but do not push "
+                f"`{board.branch}`: the whole epic is tested and pushed once, after its last task.")
+    whole = (f" It tested the whole epic «{record.epic}», this task is its last: the push takes the work of all "
+             f"its tasks." if record.epic else "")
+    return (f"The test gate is green: `{record.gate}` passed.{whole} Finish the task by your role's rules: "
             f"if they have you push after a green gate, push `{board.branch}` now.")
 
 
 def back_prompt(board: Board, role: Role, record: RunRecord, code: int | None, returns: int) -> str:
     again = f" This is the {_ordinal(returns + 1)} time the gate sends this task back." if returns else ""
     return (
-        f"The test gate is still red after {FIX_TRIES} fixes: `{record.gate}` {_told(code)}, the whole output is "
+        f"The test gate is still red after {FIX_TRIES} fixes: `{gate_command(record)}` {_told(code)}, the whole output is "
         f"`{gate_log(record)}` in the board's logs. Write into the task what fails and what you tried, and send it "
         f"back to {place_title(board, previous_place(board, role))} by the board's rules.{again}"
     )
@@ -196,13 +242,26 @@ def put(board: Board, strategy: Strategy, record: RunRecord, place: str, why: st
 # ---------------------------------------------------------------- the run's stages after its agent
 
 
-def start_gate(state: State, run: Run, board: Board) -> Run:
-    """The agent has moved its task on: run the gate, in the same run."""
-    process = start(board, run.record, run.lock)
+def start_gate(state: State, run: Run, board: Board, strategy: Strategy) -> Run | None:
+    """The agent has moved its task on: run the gate, in the same run.
+
+    A task of an epic that has other tasks to do passes the role's ``epic_gate``; ``None`` — the role has
+    none, and the task has no gate now: the epic's last task will pass the whole one.
+    """
+    left = epic_left(board, strategy, run.record)
+    record = replace(run.record, partial=bool(left))
+    where = f"{record.place}: task {record.label}"
+    if record.partial and not record.epic_gate:
+        say(f"{where} — a part of the epic «{record.epic}»: no gate until its last task, left: {', '.join(left)}")
+        return None
+    process = start(board, record, run.lock)
     keep_awake(process.pid)
-    record = replaced(state, run.record, replace(run.record, stage=GATE, step_log=gate_log(run.record),
-                                                 pid=process.pid))
-    say(f"{record.place}: task {record.label} — test gate `{record.gate}`, output {record.step_log}")
+    record = replaced(state, run.record, replace(record, stage=GATE, step_log=gate_log(record), pid=process.pid))
+    if record.partial:
+        what = f"the gate of the epic «{record.epic}» (left: {', '.join(left)})"
+    else:
+        what = f"test gate of the whole epic «{record.epic}»" if record.epic else "test gate"
+    say(f"{where} — {what} `{gate_command(record)}`, output {record.step_log}")
     return Run(run.role, run.task, process, run.lock, record)
 
 
@@ -239,8 +298,14 @@ def gate_ended(state: State, run: Run, stuck: dict[str, str], board: Board, stra
     stage = after_gate(code, record)
     where = f"{record.place}: task {record.label}"
     if stage == GREEN:
+        left = epic_left(board, strategy, record) if record.partial else ()
+        if record.partial and not left:
+            # The epic's other tasks were done while its gate ran: this task is the last, the whole gate is its
+            # own (its output takes the place of the epic's gate in the same file).
+            say(f"{where} — the gate of the epic «{record.epic}» is green, and the epic has no other task left")
+            return start_gate(state, run, board, strategy)
         say(f"{where} — the gate is green")
-        prompt = green_prompt(board, record)
+        prompt = green_prompt(board, record, left)
     elif stage == FIX:
         say(f"{where} — the gate is red (code {code}), fix {record.fixes + 1} of {FIX_TRIES}")
         prompt = fix_prompt(record, code, tail)
@@ -270,7 +335,9 @@ def session_ended(state: State, run: Run, stuck: dict[str, str], board: Board, s
         else:
             put(board, strategy, record, run.role.key, why)
     elif record.stage == FIX and went_on(board, strategy, record):
-        return start_gate(state, run, board)
+        going = start_gate(state, run, board, strategy)
+        if going is not None:
+            return going
     elif record.stage == GREEN:
         state.returns.pop(record.label, None)
     elif record.stage == BACK:

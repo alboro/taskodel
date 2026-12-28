@@ -35,6 +35,7 @@ depends_on: [<task numbers, commas between them>]
 waits_for_owner: "<what exactly: an answer, a permission, a rollout>"
 priority: raised
 models: {<role key>: <preset from taskodel.ini>}
+epic: <the name of the epic>
 ---
 # <number>. <What should come out>
 ```
@@ -49,10 +50,13 @@ models: {<role key>: <preset from taskodel.ini>}
 - `models` stands only if the owner has named a model for this task. A role is its key
   from `taskodel.ini` (`reviewer`), not its title. An agent does not add the key, change
   it or take it away, and does not propose another model itself.
+- `epic` stands only if the owner has made the task a part of an epic: tasks of one epic
+  are tested as a whole and pushed once, after the last of them. An agent does not add
+  the key or take it away.
 
 The header holds data only: the daemon reads it and nothing else. Why the task depends
 on another, the owner's words about its priority and its model, the details of what it
-waits for are written in the text of the task under the title. There are four keys and
+waits for are written in the text of the task under the title. There are five keys and
 no other in a header. A typo in a key or a value of another form stops the task: nobody
 takes it, and `bin/taskodel status` names the file and the line. A raw task (a file
 without a number) needs no header.
@@ -94,6 +98,13 @@ another task fails — it does not fix it and writes which one. Red after two fi
 reviewer writes into the task what fails and what it tried, and sends it back to
 `3-code/`. The gate has sent the task back for the third time, and nothing moves — the
 key `waits_for_owner` in the header.
+
+**A task of an epic** (`epic` in its header) is not pushed while the epic has other tasks
+to do: the daemon runs the reviewer's `epic_gate` (the tests the task touched) or no gate
+at all, and says «do not push». The reviewer commits the task and leaves the commit
+unpushed. The epic's last task passes the whole gate, and the reviewer's push after it
+takes the commits of all the epic's tasks; what that gate finds in any task of the epic
+is the reviewer's to fix.
 
 **The owner's words and the agent's decisions.** The owner's words are written down
 word for word, with the date. Everything the agent has added goes into a section of its

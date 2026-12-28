@@ -36,6 +36,7 @@ def _ended_run(daemon, state, job, lock, strategy, log="run.jsonl", process=None
         fingerprint=strategy.fingerprint(job.task.key), provider=job.assignment.provider,
         model=job.assignment.model, effort=job.assignment.effort, pid=1, log=log, started=state.now(),
         lane=job.role.lane, number=job.task.number, session="session-1", gate=job.role.gate,
+        epic=job.task.epic, epic_gate=job.role.epic_gate,
     )
     return daemon.Run(job.role, job.task, process or EndedProcess(), lock, record)
 

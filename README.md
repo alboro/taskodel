@@ -22,7 +22,7 @@ whatever language it writes: the titles of its roles and the names of its sectio
 from its `taskodel.ini` and go into Taskodel's words as they are, and its rules and its
 tasks are its files. Taskodel does not tell an agent which language to answer in: the
 rules of the board do. What Taskodel reads from a task is no phrase of any language: the
-four keys of the task's header (see «The folders strategy»). The example rules in
+five keys of the task's header (see «The folders strategy»). The example rules in
 `examples/rules.md` are an example: a project writes its own, in its own language.
 
 ## Requirements
@@ -166,6 +166,7 @@ lowercase Latin letter followed by letters, digits and `_`; the board's words
 | `week_below` | a percentage: when less than this is left of Claude's weekly window, the role plays on Codex | no, only together with `quota_switch_to` |
 | `quota_switch_to` | the Codex preset of the same role to switch to; it is also the role's standby preset | no, only together with `quota_below`, `week_below` or both |
 | `gate` | the test gate: a shell command, run in the project's root, that the role's work must pass once its agent has moved the task on (see «The test gate» below). Only for a role the daemon plays | no |
+| `epic_gate` | the gate of a task whose epic has other tasks to do: a quick command (the tests the task touched, say) in place of `gate`, which the epic's last task passes for them all (see «An epic is tested as a whole» below) | no, only together with `gate` |
 
 **Lanes.** Every role the daemon plays is in a lane: the common lane `main`, unless its
 `lane` names another. A lane has one run at a time; different lanes run at the same time.
@@ -212,6 +213,7 @@ depends_on: [7, 9]
 waits_for_owner: "what exactly"
 priority: raised
 models: {reviewer: fable}
+epic: fast-tests
 ---
 # 12. What should come out
 ```
@@ -222,13 +224,14 @@ models: {reviewer: fable}
 | `waits_for_owner` | one line in double quotes; inside them a quote is `\"` and a backslash `\\` | what the task waits for from the owner. While the key is there, the queue does not take the task; `status` lists such tasks apart. No key: it does not wait |
 | `priority` | `raised` or `low` | `raised`: taken before the others of its role. `low`: taken only when no role of the lane has another task to take. No key: an ordinary task |
 | `models` | pairs `<role key>: <preset>` in braces, commas between them | the presets that play this task instead of the roles' defaults. A role is called by its key in `taskodel.ini` (`reviewer`), never by its title; a preset by its name there, never by a model, so a new version of the model is one edit there. See «A task's own model» below. No key: the roles' own presets |
+| `epic` | a name: Latin lowercase letters, digits, `-` and `_` | the epic the task is a part of: its tasks are tested as a whole and pushed once, after the last of them (see «An epic is tested as a whole» below). No key: a task of no epic |
 
 The header holds data only. Why the task depends on another, the owner's words about
 its priority or its model, the details of what it waits for stand in the text of the
 task; where exactly is for the project's rules to say. Taskodel reads the header and
 nothing else: no phrase in the text of a task reaches the queue.
 
-The header is read strictly: these four keys, each on a line of its own as
+The header is read strictly: these five keys, each on a line of its own as
 `key: value`, and these forms of their values. They are a small part of YAML, read
 without a YAML library. An unknown key (a typo: `depend_on`), another form of a value, a
 header without `depends_on` or one that is not closed stops the task: nobody takes it,
@@ -307,7 +310,8 @@ are checked:
 `Task` has the fields `key` (the task's key where it lies now: for folders, the file's
 path), `label` (the number, or the name of a raw task), `number` (or `None`), `place`
 (where it lies: for `status` and for the name of a run's log), `name` (how `status`
-calls the task), `owner_wait`, `raised`, `depends_on`, `models` (pairs of a role key and
+calls the task), `owner_wait`, `raised`, `depends_on`, `epic` (the name of the task's epic,
+or `None`), `models` (pairs of a role key and
 a preset as the task names them; Taskodel checks them), `fault` (what is wrong with the
 way the task tells its properties: nobody takes such a task, and `status` names it with
 these words) and `old_header` (the task tells them the old way; the bridge of the
@@ -455,6 +459,29 @@ the gate has spoken.
    often improves the code, so the gate sets no limit; it tells the agent how many times
    the task has come back («This is the 2nd time the gate sends this task back»), and the
    project's rules say when that is enough to ask the owner.
+
+**An epic is tested as a whole.** Tasks that make one piece of work name it in their
+headers: `epic: fast-tests`. The whole run of the tests after each of them would test, many
+times over, work that is still half done. So while other tasks of the epic are not done,
+a task of the epic does not pass `gate`:
+
+- it passes the role's `epic_gate`, when the role has one: a quick command of the project,
+  the tests the task touched, say. Green: the same session is told «The gate of the epic
+  «fast-tests» is green: … The epic has other tasks to do: 12, 14. Finish the task by your
+  role's rules, but do not push `<branch>`: the whole epic is tested and pushed once, after
+  its last task». Red: it is fixed, and the task is sent back, as with `gate`;
+- without `epic_gate` the task has no gate: its run ends with its agent, and the daemon's
+  log names the tasks the epic waits for.
+
+The run of the epic's last task passes `gate` itself: one whole run of the tests over the
+work of all the epic's tasks, then «The test gate is green: … It tested the whole epic
+«fast-tests», this task is its last: the push takes the work of all its tasks. …». Red: what
+fails is this run's to fix, whichever task of the epic it comes from. The epic ends when
+every task that names it is done: a task in the backlog, or one that waits for the owner,
+holds it open; take the key away from a task to let the epic end without it. The agent of
+a gated role hears of the epic when its run begins. `status` lists the epics not finished:
+how many of their tasks are done and where the others lie. A task of no epic passes `gate`
+as ever, and its push takes the unpushed work under it, an epic's too.
 
 A session that cannot go on, because its runner is spent or not ready, its id is unknown,
 or it ended on a limit, leaves its task to a fresh run of its own role: the daemon puts
