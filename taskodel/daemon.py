@@ -188,6 +188,13 @@ def _go_on(state: State, runs: dict[str, Run], stuck: dict[str, str], board: Boa
     return True
 
 
+def _stop(signum: int, frame: object) -> None:
+    """End the daemon the same way as Ctrl-C, once: ``stop`` and the keeper send a signal each, and the second
+    must not cut short what the daemon does on its way out."""
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise KeyboardInterrupt
+
+
 def serve(
     board: Board, strategy: Strategy, assignments: Mapping[str, runners.Assignment], interval: int, once: bool,
 ) -> int:
@@ -196,8 +203,7 @@ def serve(
     if daemon_lock is None:
         say(f"the daemon is already running — what it is doing: {board_command('status')}")
         return 0
-    # launchd and systemd stop the daemon with SIGTERM: end the same way as Ctrl-C.
-    previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
+    previous = signal.signal(signal.SIGTERM, _stop)  # what launchd and systemd stop the daemon with
     state = load_state(logs)
     state.daemon_pid, state.daemon_started = os.getpid(), now()
     state.assignments = dict(assignments)

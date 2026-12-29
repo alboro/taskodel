@@ -11,8 +11,11 @@ into its task) runs beside them, and the boards of different projects run side b
 from __future__ import annotations
 
 import json
+import os
+import signal
 import subprocess
 from datetime import datetime
+from types import SimpleNamespace
 
 import pytest
 
@@ -186,6 +189,26 @@ def test_a_skipped_task_stays_skipped_after_a_restart_until_its_file_changes(pro
         "docs/tasks/4-review/287-b.md": strategy.fingerprint("docs/tasks/4-review/287-b.md"),
     }
     assert unchanged.exists()
+
+
+# «stop» sends SIGTERM beside the keeper's own: the daemon was cut short in the middle of its last words.
+def test_a_second_signal_does_not_cut_the_stop_short(project, daemon, state, settings, monkeypatch, capsys):
+    board = project.board()
+    said = daemon.say
+
+    def say(message):
+        os.kill(os.getpid(), signal.SIGTERM)
+        said(message)
+
+    monkeypatch.setattr(daemon, "say", say)
+    monkeypatch.setattr(daemon, "time", SimpleNamespace(sleep=lambda seconds: os.kill(os.getpid(), signal.SIGTERM)))
+    before = signal.getsignal(signal.SIGTERM)
+
+    assert daemon.serve(board, project.strategy(board), settings.assignments(board), 0, False) == 0
+
+    assert "the daemon is stopped; no run is going" in capsys.readouterr().out
+    assert state.load_state(project.logs).daemon_pid is None
+    assert signal.getsignal(signal.SIGTERM) == before
 
 
 # A state file the daemon cannot read (an older shape, say) is a clean start, not an error.
