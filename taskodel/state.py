@@ -16,6 +16,8 @@ from .settings import DEFAULT_LANE
 from .strategy import Strategy, StrategyError
 
 STATE = "state.json"
+#: What a run does while it waits (``gate_lane.py``): for the gate, and, with the gate red, for its role's lane.
+GATE_QUEUE, LANE_QUEUE = "gate_queue", "lane_queue"
 
 
 def now() -> str:
@@ -46,13 +48,13 @@ class RunRecord:
     exit_code: int | None = None
     #: Whether the task changed in the run; ``None`` — nobody compared it.
     moved: bool | None = None
-    #: The lane of the role: the run holds that lane's lock.
+    #: The lane the run is in, whose lock it holds: its role's, or its gate's (``gate_lane``).
     lane: str = DEFAULT_LANE
     #: The task's number when the run began (``None`` — a raw task): where it went is asked by it.
     number: int | None = None
     #: The agent's session, to go on with it after the test gate: Claude's id; Codex's, once read from the log.
     session: str | None = None
-    #: What the run does now (``gate.py``): ``agent``, then ``gate``, ``fix``, ``green`` or ``back``.
+    #: What the run does now (``gate.py``): ``agent``, then ``gate``, ``fix``, ``green`` or ``back``; or it waits.
     stage: str = "agent"
     #: The log of the stage after the agent's own (the gate's output, a resumed session's stream).
     step_log: str | None = None
@@ -66,6 +68,15 @@ class RunRecord:
     epic_gate: str | None = None
     #: The gate the run is at (or was last at) is the epic's own, not the whole one: nothing is pushed after it.
     partial: bool = False
+    #: The lane of the role's gate when the run began; ``None`` — the gate runs in the role's own lane.
+    gate_lane: str | None = None
+    #: The commit the gate tests (or last tested): the project's last one when the gate began.
+    commit: str | None = None
+
+    @property
+    def waits(self) -> bool:
+        """Whether the run waits for a lane: it has no process and holds no lock."""
+        return self.stage in (GATE_QUEUE, LANE_QUEUE)
 
 
 @dataclass

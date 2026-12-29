@@ -13,7 +13,7 @@ settings, not code.
 
 The code was written by agents under the owner's direction: honest vibe code. It tries
 to stay plain and readable from the outside: Python's standard library, no
-dependencies, modules under four hundred lines.
+dependencies, short modules.
 
 **Language.** Taskodel speaks English, and English only: the output of its commands,
 the daemon's log, the errors of the settings, the short prompt it gives an agent and what
@@ -166,6 +166,7 @@ lowercase Latin letter followed by letters, digits and `_`; the board's words
 | `quota_switch_to` | the Codex preset of the same role to switch to; it is also the role's standby preset | no, only together with `quota_below`, `week_below` or both |
 | `gate` | the test gate: a shell command, run in the project's root, that the role's work must pass once its agent has moved the task on (see «The test gate» below). Only for a role the daemon plays | no |
 | `epic_gate` | the gate of a task whose epic has other tasks to do: a quick command (the tests the task touched, say) in place of `gate`, which the epic's last task passes for them all (see «An epic is tested as a whole» below) | no, only together with `gate` |
+| `gate_lane` | a lane for the gate itself, one no role is in: the role's lane goes on with the next task while the tests run (see «A lane for the gate» below). Only for a gate that tests a commit on a copy of its own | no, the gate holds the role's lane |
 
 **Lanes.** Every role the daemon plays is in a lane: the common lane `main`, unless its
 `lane` names another. A lane has one run at a time; different lanes run at the same time.
@@ -498,7 +499,7 @@ the gate has spoken.
    stayed where it was, went back, or went to the backlog has no gate.
 2. The daemon runs `gate` in the project's root with its own environment (no agent's
    account), still holding the lane's lock: no other run of the lane meets the tests
-   half way. The gate's output goes to `<run>.gate<N>.log`.
+   half way (unless the gate has a lane of its own, see below). The gate's output goes to `<run>.gate<N>.log`.
 3. Green: the same agent session (Claude's `--resume`, Codex's `exec resume`) is told
    «The test gate is green: … Finish the task by your role's rules: if they have you push
    after a green gate, push `<branch>` now» and finishes the task. The words name the
@@ -542,12 +543,34 @@ a gated role hears of the epic when its run begins. `status` lists the epics not
 how many of their tasks are done and where the others lie. A task of no epic passes `gate`
 as ever, and its push takes the unpushed work under it, an epic's too.
 
+**A lane for the gate.** A long run of the tests holds the role's lane, and nobody works on
+the code meanwhile. With `gate_lane = gate` the gate has a lane of its own: once the agent
+has moved its task on, the role's lane takes the next task, and the tests run beside it.
+
+- **What the gate must be.** The working tree changes under it, so the command tests a
+  commit on a clean copy (`git worktree add --detach`, say), never the tree itself. The
+  commit it is to test, the last one when the gate begins, is in its environment:
+  `gate = make check commit=$TASKODEL_COMMIT`. The same goes for `epic_gate`.
+- **Green.** The session that finishes the task goes in the gate's lane, beside another
+  agent. It is told so: to push the commit the gate has tested and not those above it, to
+  change no file, to leave the index and the local branch alone. A project whose finishing
+  needs more than a push keeps the gate in the role's lane.
+- **Red.** A fix changes the code, so it goes in the role's lane: the run waits for the
+  agent there to end and goes before any new task. The session is told that others have
+  worked in the tree since.
+- **One at a time.** The gate takes one run, from its first gate to its end, in the order
+  the runs came: what one has committed lies under the next one's commit. The others wait
+  for it, and the role's lane goes on without them. `status` names those who wait and what
+  for; a daemon that starts again goes on with them.
+- **Dependencies.** A task at the gate is not `done` for the tasks that depend on it: a red
+  gate may send it back. They wait until its run has ended.
+
 A session that cannot go on, because its runner is spent or not ready, its id is unknown,
 or it ended on a limit, leaves its task to a fresh run of its own role: the daemon puts
 the task back into that role's place. A daemon stopped in the middle of a gate goes on
 with it when it starts again: the gate writes its exit code to a file. `status` shows
 what a run is at («test gate», «fix after the gate», «finishing after the gate»,
-«sending back after the gate») and the tasks the gate has sent back, with how many times.
+«sending back after the gate», «waiting for the test gate») and the tasks the gate has sent back, with how many times.
 
 ## Linux
 

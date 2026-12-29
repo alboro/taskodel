@@ -9,11 +9,12 @@ the end of the line first, so a task is finished before another is begun.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
 from .runners import Assignment
 from .settings import Board, Role
+from .state import RunRecord
 from .strategy import Strategy, Task
 
 
@@ -31,6 +32,19 @@ def missing_dependencies(board: Board, strategy: Strategy, role: Role, task: Tas
     if not target:
         return ()
     return tuple(number for number in task.depends_on if not dependencies_reached(board, strategy, number, target))
+
+
+def not_through_the_gate(board: Board, role: Role, task: Task, running: Sequence[RunRecord]) -> tuple[RunRecord, ...]:
+    """The runs whose gate *role* waits for before it takes *task*.
+
+    A task whose agent has moved it on is not there yet while its gate has not spoken: a red one may send it
+    back. So whoever depends on it still counts it as lying in the place of the role that plays it.
+    """
+    if not role.deps_reached:
+        return ()
+    target = board.stages.index(role.deps_reached)
+    return tuple(record for record in running if record.gate and record.number in task.depends_on
+                 and record.role in board.stages and board.stages.index(record.role) < target)
 
 
 @dataclass(frozen=True)

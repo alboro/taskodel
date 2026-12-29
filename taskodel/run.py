@@ -86,12 +86,13 @@ class RunnableJob:
 
 @dataclass
 class Run:
-    """A run this daemon watches: the process of its current stage, and the lane lock it holds to the end."""
+    """A run this daemon watches: the process of its current stage, and the lock of the lane it is in."""
 
     role: Role
     task: Task | None
     process: subprocess.Popen | None
-    lock: int
+    #: ``None`` — the run waits for a lane (``gate_lane.py``).
+    lock: int | None
     record: RunRecord
 
 
@@ -139,7 +140,7 @@ def launch(job: RunnableJob, lock: int, board: Board, strategy: Strategy) -> Run
         role=role.key, place=task.place, task=task.key, label=task.label, fingerprint=fingerprint,
         provider=assignment.provider, model=assignment.model, effort=assignment.effort,
         pid=process.pid, log=log.name, started=now(), lane=role.lane, number=task.number, session=session,
-        gate=role.gate, epic=task.epic, epic_gate=role.epic_gate,
+        gate=role.gate, epic=task.epic, epic_gate=role.epic_gate, gate_lane=role.gate_lane,
     )
     return Run(role, task, process, lock, record)
 
@@ -154,7 +155,8 @@ def finish(
     *given_up*: the run broke, and so did the task's runs before it, each after some work
     (``BREAKS_WITH_WORK`` in a row): the task is skipped like one that did not move.
     """
-    os.close(run.lock)
+    if run.lock is not None:
+        os.close(run.lock)
     record = run.record
     code = run.process.returncode if run.process is not None else None
     moved = strategy.fingerprint(record.task) != record.fingerprint
@@ -237,7 +239,8 @@ def done(state: State, run: Run, stuck: dict[str, str], strategy: Strategy, watc
         if limited is not None:
             say(f"{record.place}: task {record.label} — the run ended on a limit: "
                 f"{limit_message(record.provider, limited)}")
-        os.close(run.lock)
+        if run.lock is not None:
+            os.close(run.lock)
         state.last = replace(record, finished=now())
     state.runs.remove(record)
 

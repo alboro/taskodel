@@ -48,6 +48,6 @@ def lane_lock(lane: str) -> str:
 
 
 def held_lanes(board: Board, records: Sequence[RunRecord] = ()) -> list[str]:
-    """The lanes a run holds now: of the board's lanes and of the runs *records* names."""
-    lanes = dict.fromkeys((*board.lanes, *(record.lane for record in records)))
+    """The lanes a run holds now: of the board's lanes, those of its gates, and of the runs *records* names."""
+    lanes = dict.fromkeys((*board.lanes, *board.gate_lanes, *(record.lane for record in records)))
     return [lane for lane in lanes if is_held(board.logs, lane_lock(lane))]

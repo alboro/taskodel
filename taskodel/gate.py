@@ -31,12 +31,12 @@ import subprocess
 from dataclasses import replace
 from pathlib import Path
 
-from . import runners, say
+from . import gate_lane, runners, say
 from .activity import LimitHit
 from .limits import Availability, limit_message
 from .run import Run, done, keep_awake, replaced, start_agent
 from .settings import BACKLOG, Board, Role
-from .state import RunRecord, State
+from .state import GATE_QUEUE, LANE_QUEUE, RunRecord, State
 from .strategy import MOVE, Strategy
 
 GATE, FIX, GREEN, BACK = "gate", "fix", "green", "back"
@@ -48,7 +48,10 @@ TAIL_LINES, TAIL_CHARS = 60, 6000
 STAGE_WORDS = {
     GATE: "test gate", FIX: "fix after the gate", GREEN: "finishing after the gate",
     BACK: "sending back after the gate",
+    GATE_QUEUE: "waiting for the test gate", LANE_QUEUE: "the test gate is red, waiting for the lane of its role",
 }
+#: The environment variable by which the gate's command learns the commit it is to test.
+COMMIT = "TASKODEL_COMMIT"
 #: The shell that runs the gate and writes its exit code down: a daemon started again reads it there.
 GATE_SHELL = 'sh -c "$1" >"$2" 2>&1; echo $? >"$3"'
 
@@ -112,6 +115,15 @@ def place_title(board: Board, place: str) -> str:
     return "the backlog" if place == BACKLOG else f"the role «{board.role(place).title}»"
 
 
+def last_commit(project_dir: Path) -> str | None:
+    """The project's last commit: what a gate that begins now tests; ``None`` — no git here."""
+    try:
+        done = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=project_dir, capture_output=True, text=True)
+    except OSError:
+        return None
+    return done.stdout.strip() or None if done.returncode == 0 else None
+
+
 def start(board: Board, record: RunRecord, lock: int) -> subprocess.Popen:
     """Run the run's gate in the project's folder; the run's lane lock goes with it."""
     output = board.logs / gate_log(record)
@@ -121,7 +133,8 @@ def start(board: Board, record: RunRecord, lock: int) -> subprocess.Popen:
     return subprocess.Popen(
         ["/bin/sh", "-c", GATE_SHELL, "taskodel-gate", gate_command(record), str(output), str(code)],
         cwd=board.project_dir, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        env=dict(os.environ), start_new_session=True, pass_fds=(lock,),
+        env={**os.environ, **({COMMIT: record.commit} if record.commit else {})},
+        start_new_session=True, pass_fds=(lock,),
     )
 
 
@@ -165,6 +178,15 @@ def _ordinal(number: int) -> str:
     return f"{number}{ending}"
 
 
+def beside_others(record: RunRecord) -> str:
+    """What a session after a red gate must know when the gate has a lane of its own: the tree is not as it left it."""
+    if not record.gate_lane:
+        return ""
+    tested = f" (the gate tested `{record.commit}`)" if record.commit else ""
+    return (f" While the gate ran, the board went on with other tasks in the same working tree: their changes and "
+            f"their commits may lie above yours{tested}. Look at `git log` and `git status` first.")
+
+
 def fix_prompt(record: RunRecord, code: int | None, tail: str) -> str:
     """What the agent hears when the gate is red. The gate of an epic's last task tested all the epic's work:
     what fails may come from any of its tasks, and is this run's to fix."""
@@ -179,7 +201,7 @@ def fix_prompt(record: RunRecord, code: int | None, tail: str) -> str:
         f"{gate} after your work is red: `{gate_command(record)}` {_told(code)}. The end of its output:\n\n"
         f"```\n{tail}\n```\n\n"
         f"The whole output is `{gate_log(record)}` in the board's logs. Fix it by your role's rules; leave the task "
-        f"where it lies: the gate will be run again. {others} "
+        f"where it lies: the gate will be run again. {others}{beside_others(record)} "
         f"Try {record.fixes + 1} of {FIX_TRIES}."
     )
 
@@ -190,15 +212,26 @@ def green_prompt(board: Board, record: RunRecord, left: tuple[str, ...] = ()) ->
     language, so the words name the action themselves; a board whose rules do not push is not told to.
 
     A task of an epic that has other tasks to do (*left*) is finished without the push: the epic's last
-    task passes the whole gate, and its push takes the work of them all."""
+    task passes the whole gate, and its push takes the work of them all.
+
+    With a lane of its own for the gate this session goes beside another agent, so it leaves the working tree
+    alone and pushes the very commit the gate has tested: there may be others above it by now."""
+    passed, push, alone = "passed", f"push `{board.branch}` now", ""
+    if record.gate_lane:
+        alone = (" Another agent is at work in the same working tree: change no file, leave the index and the "
+                 "local branch as they are, no pull and no rebase.")
+        if record.commit:
+            passed = f"passed on the commit `{record.commit}`"
+            push = (f"push that commit to `{board.branch}` now, and not those above it; a push that is rejected is "
+                    f"left as it is: say so and end")
     if record.partial:
-        return (f"The gate of the epic «{record.epic}» is green: `{record.epic_gate}` passed. The epic has other "
+        return (f"The gate of the epic «{record.epic}» is green: `{record.epic_gate}` {passed}. The epic has other "
                 f"tasks to do: {', '.join(left)}. Finish the task by your role's rules, but do not push "
-                f"`{board.branch}`: the whole epic is tested and pushed once, after its last task.")
+                f"`{board.branch}`: the whole epic is tested and pushed once, after its last task.{alone}")
     whole = (f" It tested the whole epic «{record.epic}», this task is its last: the push takes the work of all "
              f"its tasks." if record.epic else "")
-    return (f"The test gate is green: `{record.gate}` passed.{whole} Finish the task by your role's rules: "
-            f"if they have you push after a green gate, push `{board.branch}` now.")
+    return (f"The test gate is green: `{record.gate}` {passed}.{whole} Finish the task by your role's rules: "
+            f"if they have you push after a green gate, {push}.{alone}")
 
 
 def back_prompt(board: Board, role: Role, record: RunRecord, code: int | None, returns: int) -> str:
@@ -206,7 +239,7 @@ def back_prompt(board: Board, role: Role, record: RunRecord, code: int | None, r
     return (
         f"The test gate is still red after {FIX_TRIES} fixes: `{gate_command(record)}` {_told(code)}, the whole output is "
         f"`{gate_log(record)}` in the board's logs. Write into the task what fails and what you tried, and send it "
-        f"back to {place_title(board, previous_place(board, role))} by the board's rules.{again}"
+        f"back to {place_title(board, previous_place(board, role))} by the board's rules.{again}{beside_others(record)}"
     )
 
 
@@ -247,7 +280,8 @@ def start_gate(state: State, run: Run, board: Board, strategy: Strategy) -> Run 
     """The agent has moved its task on: run the gate, in the same run.
 
     A task of an epic that has other tasks to do passes the role's ``epic_gate``; ``None`` — the role has
-    none, and the task has no gate now: the epic's last task will pass the whole one.
+    none, and the task has no gate now: the epic's last task will pass the whole one. A gate with a lane of its
+    own begins there, or waits for its turn (``gate_lane.py``).
     """
     left = epic_left(board, strategy, run.record)
     record = replace(run.record, partial=bool(left))
@@ -255,6 +289,12 @@ def start_gate(state: State, run: Run, board: Board, strategy: Strategy) -> Run 
     if record.partial and not record.epic_gate:
         say(f"{where} — a part of the epic «{record.epic}»: no gate until its last task, left: {', '.join(left)}")
         return None
+    if record.gate_lane and not (gate_lane.first_in_line(state, run.record)
+                                 and gate_lane.change_lane(state, run, board, record.gate_lane)):
+        if record.stage != GATE_QUEUE:
+            say(f"{where} — waits for the test gate: it is busy with another task")
+        return gate_lane.wait(state, run, GATE_QUEUE)
+    record = replace(record, lane=run.record.lane, commit=last_commit(board.project_dir))
     process = start(board, record, run.lock)
     keep_awake(process.pid)
     record = replaced(state, run.record, replace(record, stage=GATE, step_log=gate_log(record), pid=process.pid))
@@ -298,6 +338,13 @@ def gate_ended(state: State, run: Run, stuck: dict[str, str], board: Board, stra
     code, tail = result(board.logs, record)
     stage = after_gate(code, record)
     where = f"{record.place}: task {record.label}"
+    if stage != GREEN and record.gate_lane and not gate_lane.change_lane(state, run, board, role.lane):
+        if record.stage != LANE_QUEUE:
+            say(f"{where} — the gate is red (code {code}), waits for the lane {role.lane} to go on")
+        return gate_lane.wait(state, run, LANE_QUEUE)
+    if run.record.waits:
+        run.record = replaced(state, run.record, replace(run.record, stage=GATE))
+    record = run.record
     if stage == GREEN:
         left = epic_left(board, strategy, record) if record.partial else ()
         if record.partial and not left:
@@ -321,6 +368,21 @@ def gate_ended(state: State, run: Run, stuck: dict[str, str], board: Board, stra
     else:
         put(board, strategy, record, role.key, f"the session cannot go on ({going})")
     done(state, run, stuck, strategy, watched)
+    return None
+
+
+def turn_come(state: State, record: RunRecord, stuck: dict[str, str], board: Board, strategy: Strategy,
+              available: Availability) -> Run | None:
+    """Have a run that waits go on, if its turn has come: it is returned with its process, or still waiting;
+    ``None`` — it has ended (its task was moved away meanwhile, say)."""
+    run = Run(board.role(record.role), None, None, None, record)
+    if record.stage == LANE_QUEUE:
+        return gate_ended(state, run, stuck, board, strategy, available, watched=False)
+    if went_on(board, strategy, record):
+        going = start_gate(state, run, board, strategy)
+        if going is not None:
+            return going
+    done(state, run, stuck, strategy, watched=False)
     return None
 
 

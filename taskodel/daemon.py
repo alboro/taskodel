@@ -16,7 +16,8 @@ its runner's API (no network, a server error): the runner rests ``OUTAGE_REST_SE
 is a run its runner broke in any other words: the runner rests, longer after each break in a
 row, and the task stays in the queue. A role
 with a test gate has its run go on after its agent (``gate.py``): the tests, then the same
-agent session. Projects do not know of each other: each has its own logs folder, its own
+agent session; the gate may have a lane of its own (``gate_lane.py``), and then the role's lane
+goes on meanwhile. Projects do not know of each other: each has its own logs folder, its own
 locks and its own daemon.
 """
 
@@ -32,6 +33,7 @@ from .limits import (  # noqa: F401  (status and the tests find the limits here 
     OUTAGE_REST_SECONDS, RESUME_MARGIN_SECONDS, UNKNOWN_RESET_SECONDS, Availability, active_limits, break_rest,
     count_break, forget_reset_limits, limit_message, remember_limit, reset_time, selection, with_reset,
 )
+from .gate_lane import take_lane
 from .locks import DAEMON_LOCK, is_held, lane_lock, try_lock
 from .run import (  # noqa: F401  (the tests find a run's pieces here too)
     AGENT, Run, RunnableJob, done, ended_unseen, finish, launch, log_name, role_prompt, run_activity,
@@ -57,12 +59,13 @@ def runnable_job(
     """The first task in the order of ``queue.queue``, that one of its role's runners can take now.
 
     Only the roles of *lane*, when it is given; a task one of the runs *running* is busy with is passed over.
+    So is one that depends on a task whose gate has not spoken yet.
     A task that names its own model waits for that model while the role's next tasks go on. *cut*: the
     tasks whose last run ended on a limit midway (label → its runner).
     """
     available = Availability(board, limits if limits is not None else {}, readiness)
     for role, task in queue.queue(board, strategy, stuck, lane):
-        if in_flight(task, running):
+        if in_flight(task, running) or queue.not_through_the_gate(board, role, task, running):
             continue
         usual = assignments[role.key]
         wanted = queue.assignment(board, role, task, usual)
@@ -75,6 +78,29 @@ def runnable_job(
 
 
 # ---------------------------------------------------------------- the loop
+
+
+class Look:
+    """The daemon's looks at the board: each reads it anew. While it cannot be read, no run is started or judged."""
+
+    def __init__(self, strategy: Strategy) -> None:
+        self.strategy = strategy
+        #: Why the last look failed: said once, not every minute.
+        self.failure: str | None = None
+
+    def taken(self) -> bool:
+        """Look at the board; whether it was read."""
+        try:
+            refresh(self.strategy)
+        except StrategyError as error:
+            if str(error) != self.failure:
+                say(f"the board cannot be read, no task is taken until it can: {error}")
+            self.failure = str(error)
+            return False
+        if self.failure is not None:
+            say("the board is read again")
+        self.failure = None
+        return True
 
 
 def _hit(seen: activity.Activity | None, record: RunRecord, strategy: Strategy) -> activity.LimitHit | None:
@@ -128,33 +154,38 @@ def _unseen(state: State, record: RunRecord, board: Board) -> Run | None:
     return Run(role, None, None, lock, record) if lock is not None else None
 
 
-def _follow(runs: dict[str, Run], lane: str, run: Run | None) -> None:
-    """Keep the run's next stage in its lane, if it has one."""
-    if run is not None:
-        runs[lane] = run
+def _follow(runs: dict[str, Run], run: Run | None) -> None:
+    """Keep the run's next stage in the lane it goes in; a run that has ended or waits is in none."""
+    if run is not None and not run.record.waits:
+        runs[run.record.lane] = run
 
 
-class Look:
-    """The daemon's looks at the board: each reads it anew. While it cannot be read, no run is started or judged."""
+def _go_on(state: State, runs: dict[str, Run], stuck: dict[str, str], board: Board, strategy: Strategy,
+           available: Availability, look: Look) -> bool:
+    """Look at the board and have every run whose stage has ended, or whose turn has come, go on.
 
-    def __init__(self, strategy: Strategy) -> None:
-        self.strategy = strategy
-        #: Why the last look failed: said once, not every minute.
-        self.failure: str | None = None
-
-    def taken(self) -> bool:
-        """Look at the board; whether it was read."""
-        try:
-            refresh(self.strategy)
-        except StrategyError as error:
-            if str(error) != self.failure:
-                say(f"the board cannot be read, no task is taken until it can: {error}")
-            self.failure = str(error)
-            return False
-        if self.failure is not None:
-            say("the board is read again")
-        self.failure = None
-        return True
+    ``False`` — the board cannot be read, and nothing has been judged by it.
+    """
+    # The stages that have ended are found before the look: a run moves its task before it ends, so the
+    # board that is read after its end tells whether it did.
+    ended = [lane for lane, run in runs.items() if run.process.poll() is not None]
+    unseen = [record for record in state.runs if not record.waits
+              and record.lane not in runs and not is_held(board.logs, lane_lock(record.lane))]
+    if not look.taken():
+        return False
+    for lane in ended:
+        _follow(runs, _ended(state, runs.pop(lane), stuck, board, strategy, available))
+    for record in unseen:
+        found = _unseen(state, record, board)
+        if found is not None:
+            _follow(runs, _ended(state, found, stuck, board, strategy, available, watched=False))
+    # Before any new task: a run that waits for a lane has work that is nearly done.
+    for record in [record for record in state.runs if record.waits]:
+        if any(role.key == record.role for role in board.roles):
+            _follow(runs, gate.turn_come(state, record, stuck, board, strategy, available))
+        else:  # the settings have lost its role meanwhile
+            ended_unseen(state, record, board.logs)
+    return True
 
 
 def serve(
@@ -180,28 +211,17 @@ def serve(
             forget_reset_limits(state)
             readiness: dict[runners.Provider, runners.Readiness] = {}
             available = Availability(board, state.limits, readiness)
-            # The stages that have ended are found before the look: a run moves its task before it ends, so the
-            # board that is read after its end tells whether it did.
-            ended = [lane for lane, run in runs.items() if run.process.poll() is not None]
-            unseen = [record for record in state.runs
-                      if record.lane not in runs and not is_held(logs, lane_lock(record.lane))]
-            if not look.taken():
+            if not _go_on(state, runs, stuck, board, strategy, available, look):
                 save_state(logs, state)
                 if once:
                     return 1
                 time.sleep(interval)
                 continue
-            for lane in ended:
-                _follow(runs, lane, _ended(state, runs.pop(lane), stuck, board, strategy, available))
-            for record in unseen:
-                found = _unseen(state, record, board)
-                if found is not None:
-                    _follow(runs, record.lane, _ended(state, found, stuck, board, strategy, available, watched=False))
             for lane in board.lanes:
                 # --once takes one task in all.
-                if (once and runs) or any(record.lane == lane for record in state.runs):
+                if once and (runs or any(record.waits for record in state.runs)):
                     continue
-                lock = try_lock(logs, lane_lock(lane))
+                lock = take_lane(state, board, lane)
                 if lock is None:
                     continue
                 try:
@@ -226,20 +246,23 @@ def serve(
             state.stuck = stuck_to_keep(stuck, strategy)
             save_state(logs, state)
             if once:
-                for lane, run in list(runs.items()):
-                    while run is not None:  # the whole run: its agent, and the gate's stages after it
-                        run.process.wait()
-                        while not look.taken():
-                            time.sleep(interval)
-                        run = _ended(state, run, stuck, board, strategy, available)
-                        save_state(logs, state)
-                    runs.pop(lane)
+                # The whole run: its agent, and the gate's stages after it.
+                while runs or any(record.waits for record in state.runs):
+                    if runs:
+                        next(iter(runs.values())).process.wait()
+                    else:  # it waits for a lane an earlier daemon's run is in
+                        time.sleep(interval)
+                    while not _go_on(state, runs, stuck, board, strategy, available, look):
+                        time.sleep(interval)
+                    save_state(logs, state)
                 return 0
             time.sleep(interval)
     except KeyboardInterrupt:
-        going = ", ".join(record.label for record in state.runs)
-        left = f"task {going} finishes its run" if len(state.runs) == 1 else f"tasks {going} finish their runs"
-        say(f"the daemon is stopped; {left if going else 'no run is going'}")
+        going = [record.label for record in state.runs if not record.waits]
+        left = (f"task {going[0]} finishes its run" if len(going) == 1
+                else f"tasks {', '.join(going)} finish their runs" if going else "no run is going")
+        waiting = [record.label for record in state.runs if record.waits]
+        say(f"the daemon is stopped; {left}" + (f"; at the gate until start: {', '.join(waiting)}" if waiting else ""))
         return 0
     finally:
         signal.signal(signal.SIGTERM, previous)

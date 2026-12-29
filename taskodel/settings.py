@@ -20,7 +20,7 @@ BOARD_KEYS = ("project", "strategy", "rules", "logs", "branch", "remote")
 ACCOUNT_KEYS = ("claude_token", "codex_home")
 ROLE_KEYS = (
     "title", "deps_reached", "needs_section", "lane", "default", "preset.<name>", "quota_below", "week_below",
-    "quota_switch_to", "gate", "epic_gate",
+    "quota_switch_to", "gate", "epic_gate", "gate_lane",
 )
 #: Words a role key may not be: the places of the board and the options of ``bin/taskodel``.
 RESERVED_ROLE_KEYS = ("backlog", "done", "root", "project", "interval", "once", "write", "help")
@@ -60,6 +60,9 @@ class Role:
     gate: str | None = None
     #: The gate of a task whose epic has other tasks to do, in place of ``gate``; ``None`` — such a task has no gate.
     epic_gate: str | None = None
+    #: The lane of the gate itself (``gate_lane.py``): the role's own lane goes on meanwhile. ``None`` — the gate
+    #: holds the role's lane.
+    gate_lane: str | None = None
 
     @property
     def section(self) -> str:
@@ -122,6 +125,11 @@ class Board:
     def lanes(self) -> tuple[str, ...]:
         """The lanes of the roles a daemon plays, in the order of ``queue_roles``: one run at a time in each."""
         return tuple(dict.fromkeys(role.lane for role in self.queue_roles))
+
+    @property
+    def gate_lanes(self) -> tuple[str, ...]:
+        """The lanes of the gates that have one: no role is in them."""
+        return tuple(dict.fromkeys(role.gate_lane for role in self.queue_roles if role.gate_lane))
 
     @property
     def stages(self) -> tuple[str, ...]:
@@ -223,12 +231,16 @@ def _role(key: str, number: int, given: Mapping[str, str]) -> Role:
     epic_gate = given.get("epic_gate", "").strip() or None
     if "epic_gate" in given and (epic_gate is None or gate is None):
         raise _fail(section, "epic_gate", "the tests' command for a task of an unfinished epic, only together with gate")
+    gate_lane = given.get("gate_lane", "").strip() or None
+    if "gate_lane" in given and (gate_lane is None or gate is None or not ROLE_KEY.fullmatch(gate_lane)):
+        raise _fail(section, "gate_lane", "the lane of the gate, only together with gate: a lowercase Latin letter, "
+                                          "then letters, digits and _")
     return Role(
         key=key, title=_need(section, given, "title"), number=number, presets=presets, default=default,
         quota=_quota(section, given, presets),
         deps_reached=given.get("deps_reached", "").strip() or None,
         needs_section=given.get("needs_section", "").strip() or None,
-        lane=lane, gate=gate, epic_gate=epic_gate,
+        lane=lane, gate=gate, epic_gate=epic_gate, gate_lane=gate_lane,
     )
 
 
@@ -255,6 +267,14 @@ def _checked_dependencies(roles: tuple[Role, ...]) -> None:
     for role in roles:
         if role.deps_reached is not None and role.deps_reached not in known:
             raise _fail(f"{ROLE_SECTION}{role.key}", "deps_reached", f"needs a role key or {DONE}")
+
+
+def _checked_gate_lanes(roles: tuple[Role, ...]) -> None:
+    taken = {role.lane for role in roles if role.runs}
+    for role in roles:
+        if role.gate_lane in taken:
+            raise _fail(f"{ROLE_SECTION}{role.key}", "gate_lane",
+                        f"needs a lane no role is in: {role.gate_lane} has a role's runs")
 
 
 def _strategy_name(given: Mapping[str, str]) -> str:
@@ -294,6 +314,7 @@ def load_board(project_dir: Path) -> Board:
             ((name, items) for name, items in sections.items() if name.startswith(ROLE_SECTION)), start=1)
     )
     _checked_dependencies(roles)
+    _checked_gate_lanes(roles)
     return Board(
         project_dir=project_dir, project=project, strategy=strategy, rules=rules,
         logs=logs if logs.is_absolute() else project_dir / logs,

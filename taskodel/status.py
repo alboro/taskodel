@@ -110,9 +110,11 @@ def _role_label(role: Role, assignment: runners.Assignment) -> str:
 
 def _lanes_line(board: Board) -> str:
     """Which roles wait for each other: one run at a time in a lane, the lanes side by side."""
-    return "Lanes: " + "; ".join(
-        f"{lane} — {', '.join(role.title for role in board.queue_roles if role.lane == lane)}" for lane in board.lanes
-    )
+    return "Lanes: " + "; ".join([
+        *(f"{lane} — {', '.join(role.title for role in board.queue_roles if role.lane == lane)}" for lane in board.lanes),
+        *(f"{lane} — the test gate of {', '.join(role.title for role in board.queue_roles if role.gate_lane == lane)}"
+          for lane in board.gate_lanes),
+    ])
 
 
 def _shown_wait(task: Task) -> str:
@@ -151,7 +153,9 @@ def _what_comes_next(
     for role, task in queue.queue(board, strategy, stuck):
         if in_flight(task, running):
             continue
-        reason = _waiting_reason(queue.assignment(board, role, task, assignments[role.key]), limits, ready)
+        gated = queue.not_through_the_gate(board, role, task, running)
+        reason = (f"waits for the test gate of {', '.join(record.label for record in gated)}" if gated else
+                  _waiting_reason(queue.assignment(board, role, task, assignments[role.key]), limits, ready))
         waiting.append(f"{task.place}/{task.name}" + (f" ({reason})" if reason else ""))
         if len(waiting) == QUEUE_SHOWN:
             break
@@ -262,7 +266,7 @@ def status_lines(
     ready = {provider: runners.check(provider, board.accounts, identify=True) for provider in providers}
     lines.extend(readiness.message for readiness in ready.values())
     lines.append("Roles: " + ", ".join(_role_label(role, assignments[role.key]) for role in board.queue_roles))
-    if len(board.lanes) > 1:
+    if len(board.lanes) + len(board.gate_lanes) > 1:
         lines.append(_lanes_line(board))
     moment = time.time()
     limits = active_limits(state.limits, moment)
@@ -273,13 +277,14 @@ def status_lines(
 
     held = held_lanes(board, state.runs)
     use: activity.SubscriptionUse | None = None
-    running = [record for record in state.runs if record.lane in held]
-    if not held:
+    waiting = [record for record in state.runs if record.waits]
+    running = [record for record in state.runs if record.lane in held and not record.waits]
+    if not held and not waiting:
         lines.append(f"{RUN}: {NONE}")
     for lane in held:
         record = next((record for record in running if record.lane == lane), None)
         if record is None:
-            busy = "the board is busy" if len(board.lanes) == 1 else f"the lane {lane} is busy"
+            busy = "the board is busy" if len(board.lanes) + len(board.gate_lanes) == 1 else f"the lane {lane} is busy"
             lines.append(f"{RUN}: {busy}, but the daemon did not record with what")
             continue
         stage = f", {gate.STAGE_WORDS[record.stage]}" if record.stage in gate.STAGE_WORDS else ""
@@ -291,16 +296,19 @@ def status_lines(
                 epic = f", the epic «{record.epic}» has other tasks to do: its own gate, no push"
             elif record.epic:
                 epic = f", for the whole epic «{record.epic}»"
-            lines.append(f"  gate: `{gate.gate_command(record)}`, try {record.fixes + 1} of {gate.FIX_TRIES + 1}{epic}")
+            commit = f" on the commit {record.commit[:8]}" if record.commit else ""
+            lines.append(f"  gate: `{gate.gate_command(record)}`{commit}, try {record.fixes + 1} of {gate.FIX_TRIES + 1}{epic}")
         elif (logs / log).exists():
             now = activity.activity(logs / log, record.provider)
             use = use or now.subscription
             lines.append(f"  tool calls: {now.tool_calls}; the last — {now.last_tool or NONE}")
             if now.last_text:
                 lines.append(f"  last words: «{now.last_text}»")
+    lines.extend(f"{RUN}: {_run_name(record)}, {gate.STAGE_WORDS[record.stage]}, going for {_since(record.started)}"
+                 for record in waiting)
 
     last = state.last
-    unseen = [record for record in state.runs if record.lane not in held]
+    unseen = [record for record in state.runs if record.lane not in held and not record.waits]
     if unseen:  # it ended while no daemon watched it
         last = replace(max(unseen, key=lambda record: record.started), finished="while the daemon was off")
     if last is not None:
@@ -330,7 +338,7 @@ def status_lines(
         lines.append("Will go on with a run cut short: " + ", ".join(
             f"{label} ({runners.NAMES.get(provider, provider)})" for label, provider in state.cut.items()))
 
-    lines.append(_what_comes_next(board, strategy, assignments, state.stuck, running, limits, ready))
+    lines.append(_what_comes_next(board, strategy, assignments, state.stuck, running + waiting, limits, ready))
     lines.extend(_slips_and_old_headers(board, strategy))
     if own := queue.named_models(board, strategy):
         lines.append(f"Tasks with a model of their own: {len(own)}")
