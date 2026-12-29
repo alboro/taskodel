@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import activity, board_command, gate, keeper, old_lines, queue, runners
 from .daemon import in_flight
-from .limits import active_limits, break_words, reset_time
+from .limits import active_limits, break_words, limit_of, reset_time
 from .locks import DAEMON_LOCK, held_lanes, is_held
 from .settings import BACKLOG, DONE, Board, Role
 from .state import RunRecord, load_state
@@ -53,8 +53,8 @@ def _subscription_parts(use: activity.SubscriptionUse, since: float = 0) -> list
     return parts
 
 
-def _subscription_line(use: activity.SubscriptionUse) -> str:
-    return "Claude subscription: " + ", ".join(_subscription_parts(use))
+def _subscription_line(use: activity.SubscriptionUse, account: str) -> str:
+    return f"{runners.account_name(account)} subscription: " + ", ".join(_subscription_parts(use))
 
 
 def _codex_use_line(seen: activity.CodexUse, moment: float) -> str | None:
@@ -64,18 +64,18 @@ def _codex_use_line(seen: activity.CodexUse, moment: float) -> str | None:
     return f"Codex subscription (as of its session {when}): " + ", ".join(parts) if parts else None
 
 
-def _limits_line(providers: list[str], limits: Mapping[str, activity.LimitHit]) -> str:
-    """Whose subscription is spent and until when, for each runner the daemon's roles may play on."""
+def _limits_line(accounts: list[str], limits: Mapping[str, activity.LimitHit]) -> str:
+    """Whose subscription is spent and until when, for each account the daemon's roles may play under."""
     parts = []
-    for provider in providers:
-        hit = limits.get(provider)
+    for account in accounts:
+        hit = limit_of(limits, account)
         if hit is None:
             told = "not spent"
         elif hit.is_break:
             told = f"the run broke, trying again after {reset_time(hit)} ({break_words(hit)})"
         else:
             told = f"no connection until {reset_time(hit)}" if hit.is_outage else f"spent until {reset_time(hit)}"
-        parts.append(f"{runners.NAMES.get(provider, provider)} — {told}")
+        parts.append(f"{runners.account_name(account)} — {told}")
     return "Limits: " + ", ".join(parts)
 
 
@@ -85,7 +85,8 @@ def _since(iso: str) -> str:
 
 
 def _run_name(record: RunRecord) -> str:
-    return f"{record.place}, task {record.label} ({record.provider} {record.model}/{record.effort})"
+    under = f", under {runners.account_name(record.account_key)}" if record.account_key != record.provider else ""
+    return f"{record.place}, task {record.label} ({record.provider} {record.model}/{record.effort}{under})"
 
 
 def _quota_words(fallback: runners.QuotaFallback) -> str:
@@ -123,18 +124,17 @@ def _shown_wait(task: Task) -> str:
 
 
 def _waiting_reason(
-    assignment: runners.Assignment, limits: Mapping[str, activity.LimitHit], ready: Mapping[str, runners.Readiness],
+    board: Board, assignment: runners.Assignment, limits: Mapping[str, activity.LimitHit],
+    ready: Mapping[str, runners.Readiness],
 ) -> str:
-    """Why a task does not go to its role's own preset now, or ``""``; as the daemon chooses, but with no probe."""
-    def can(provider: str) -> bool:
-        return provider not in limits and bool(ready[provider].access)
-
-    if can(assignment.provider):
-        return ""
-    standby = assignment.standby
-    if standby is not None and can(standby.provider):
-        return f"goes to {runners.NAMES.get(standby.provider, standby.provider)}"
-    spent = [limits[preset.provider] for preset in (assignment, standby) if preset and preset.provider in limits]
+    """Why a task does not go to its role's own preset under the main account now, or ``""``; as the daemon
+    chooses, but with no probe."""
+    presets = [preset for preset in (assignment, assignment.standby) if preset is not None]
+    accounts = [account for preset in presets for account in board.accounts.of(preset.provider)]
+    for account in accounts:
+        if limit_of(limits, account) is None and ready[account].access:
+            return "" if account == assignment.provider else f"goes to {runners.account_name(account)}"
+    spent = [hit for account in accounts if (hit := limit_of(limits, account)) is not None]
     if spent:
         first = min(spent, key=lambda hit: hit.resets_at)
         if first.is_break:
@@ -155,7 +155,7 @@ def _what_comes_next(
             continue
         gated = queue.waits_for_gate_of(board, role, task, running)
         reason = (f"waits for the test gate of {', '.join(record.label for record in gated)}" if gated else
-                  _waiting_reason(queue.assignment(board, role, task, assignments[role.key]), limits, ready))
+                  _waiting_reason(board, queue.assignment(board, role, task, assignments[role.key]), limits, ready))
         waiting.append(f"{task.place}/{task.name}" + (f" ({reason})" if reason else ""))
         if len(waiting) == QUEUE_SHOWN:
             break
@@ -263,7 +263,9 @@ def status_lines(
             providers.setdefault(assignment.standby.provider)
     if any(assignment.quota_fallback for assignment in assignments.values()):
         providers.setdefault("codex")
-    ready = {provider: runners.check(provider, board.accounts, identify=True) for provider in providers}
+    accounts = [account for provider in runners.PROVIDERS if provider in providers
+                for account in board.accounts.of(provider)]
+    ready = {account: runners.check(account, board.accounts, identify=True) for account in accounts}
     lines.extend(readiness.message for readiness in ready.values())
     lines.append("Roles: " + ", ".join(_role_label(role, assignments[role.key]) for role in board.queue_roles))
     if len(board.lanes) + len(board.gate_lanes) > 1:
@@ -273,10 +275,11 @@ def status_lines(
     codex_seen = activity.codex_use(board.accounts.codex_home) if "codex" in providers else None
     if codex_seen is not None and "codex" not in limits and (learned := codex_seen.limit(moment)):
         limits["codex"] = learned
-    lines.append(_limits_line([provider for provider in runners.PROVIDERS if provider in providers], limits))
+    lines.append(_limits_line(accounts, limits))
 
     held = held_lanes(board, state.runs)
     use: activity.SubscriptionUse | None = None
+    used_by = "claude"  # the account whose use it is
     waiting = [record for record in state.runs if record.waits]
     running = [record for record in state.runs if record.lane in held and not record.waits]
     if not held and not waiting:
@@ -300,7 +303,8 @@ def status_lines(
             lines.append(f"  gate: `{gate.gate_command(record)}`{commit}, try {record.fixes + 1} of {gate.FIX_TRIES + 1}{epic}")
         elif (logs / log).exists():
             now = activity.activity(logs / log, record.provider)
-            use = use or now.subscription
+            if use is None and now.subscription is not None:
+                use, used_by = now.subscription, record.account_key
             lines.append(f"  tool calls: {now.tool_calls}; the last — {now.last_tool or NONE}")
             if now.last_text:
                 lines.append(f"  last words: «{now.last_text}»")
@@ -319,7 +323,8 @@ def status_lines(
         said = last.step_log if last.step_log and last.step_log.endswith(".jsonl") else last.log
         ended = activity.activity(logs / said, last.provider) if (logs / said).exists() else None
         price = f", at API prices ≈ ${ended.cost_usd:.2f}" if ended and ended.cost_usd is not None else ""
-        use = use or (ended.subscription if ended else None)
+        if use is None and ended is not None and ended.subscription is not None:
+            use, used_by = ended.subscription, last.account_key
         code = f", code {last.exit_code}" if last.exit_code is not None else ""
         cut = (", cut short: the background work did not finish in time"
                if ended and ended.background_stopped else "")
@@ -352,7 +357,7 @@ def status_lines(
     lines.extend(_epic_lines(board, strategy))
 
     if use is not None:
-        lines.append(_subscription_line(use))
+        lines.append(_subscription_line(use, used_by))
     if codex_seen is not None and (codex_line := _codex_use_line(codex_seen, moment)):
         lines.append(codex_line)
 

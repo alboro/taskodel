@@ -131,14 +131,15 @@ def launch(job: RunnableJob, lock: int, board: Board, strategy: Strategy) -> Run
     command = runners.command(assignment, access.executable, prompt, f"board {task.place} {task.label}", session)
     log = board.logs / log_name(datetime.now(), task)
     process = start_agent(command, log, board, access, lock)
-    say(f"{task.place}: task {task.label} → {assignment.label}, log {log.name}")
+    under = f" under {runners.account_name(access.account)}" if access.account not in (None, assignment.provider) else ""
+    say(f"{task.place}: task {task.label} → {assignment.label}{under}, log {log.name}")
     if job.note:
         say(f"{role.title}: {job.note}")
     record = RunRecord(
         role=role.key, place=task.place, task=task.key, label=task.label, fingerprint=fingerprint,
         provider=assignment.provider, model=assignment.model, effort=assignment.effort,
         pid=process.pid, log=log.name, started=now(), lane=role.lane, number=task.number, session=session,
-        gate=role.gate, epic=task.epic, epic_gate=role.epic_gate, gate_lane=role.gate_lane,
+        gate=role.gate, epic=task.epic, epic_gate=role.epic_gate, gate_lane=role.gate_lane, account=access.account,
     )
     return Run(role, task, process, lock, record)
 
@@ -167,7 +168,7 @@ def finish(
             f"({break_words(limit)}) — skipping it until its file changes")
     elif limit is not None and limit.is_break:
         # Not the task's fault, whatever the runner said: the task waits for the runner or goes to the other one.
-        name = runners.NAMES.get(record.provider, record.provider)
+        name = runners.account_name(record.account_key)
         say(f"{place}: task {label} — the {name} run broke (code {code}): {break_words(limit)}; "
             f"the task stays in the queue, the next try after {reset_time(limit)}")
     elif limit is not None and limit.is_outage:
@@ -176,9 +177,9 @@ def finish(
         say(f"{place}: task {label} — no connection to {name} (code {code}); the task stays in the queue, "
             f"the next try after {reset_time(limit)}")
     elif limit is not None:
-        # Not the task's fault: it is taken again on the other runner, or once the window resets.
+        # Not the task's fault: it is taken again under a spare account, on the other runner, or once the window resets.
         reset = f", resets {reset_time(limit)}" if limit.resets_at else ""
-        name = runners.NAMES.get(record.provider, record.provider)
+        name = runners.account_name(record.account_key)
         say(f"{place}: task {label} — the {name} limit ran out (code {code}){reset}; the task stays in the queue")
     elif moved:
         say(f"{place}: task {label} — the run has ended (code {code})")
@@ -236,7 +237,7 @@ def done(state: State, run: Run, stuck: dict[str, str], strategy: Strategy, watc
     else:  # it ended while no daemon watched: nobody knows its exit code, and its task is not marked
         if limited is not None:
             say(f"{record.place}: task {record.label} — the run ended on a limit: "
-                f"{limit_message(record.provider, limited)}")
+                f"{limit_message(record.account_key, limited)}")
         if run.lock is not None:
             os.close(run.lock)
         state.last = replace(record, finished=now())
@@ -251,8 +252,8 @@ def ended_unseen(state: State, record: RunRecord, logs: Path) -> None:
     limited = with_reset(None if hit is not None and hit.is_break else hit)
     if limited is not None:
         say(f"{record.place}: task {record.label} — the run ended on a limit: "
-            f"{limit_message(record.provider, limited)}")
-    remember_limit(state, record.provider, limited)
+            f"{limit_message(record.account_key, limited)}")
+    remember_limit(state, record.account_key, limited)
     _note_cut(state, record, limited, seen)
     state.last = replace(record, finished=now())
     state.runs.remove(record)

@@ -10,6 +10,7 @@
     taskodel stop          switch it off until ``start``; a started run finishes
     taskodel run           in the foreground, until Ctrl-C (``--once``: one task, wait for its run)
     taskodel pin           store the Claude account's token where the settings say: the keychain or a file
+                           (``--account=<name>``: that of a spare account, claude_token.<name>)
     taskodel codex-login   sign in to the board's own Codex profile
     taskodel migrate       show how the task files get the properties header for their old lines (``--write``: do it)
 
@@ -58,6 +59,7 @@ def _parser(roles: tuple[Role, ...], commands: tuple[str, ...]) -> argparse.Argu
     parser.add_argument("--interval", type=int, default=DEFAULT_INTERVAL, help="run: seconds between looks at the board")
     parser.add_argument("--once", action="store_true", help="run: take one task, wait for its run, stop")
     parser.add_argument("--write", action="store_true", help="migrate: rewrite the task files, not only show how")
+    parser.add_argument("--account", metavar="NAME", help="pin: the spare account claude_token.<NAME>, not the main one")
     for role in roles:
         parser.add_argument(
             f"--{role.key}", dest=_option(role), metavar="PRESET", default=os.environ.get(role.key) or None,
@@ -86,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "stop":
         return keeper.of_this_machine().stop(board, agent)
     if args.command == "pin":
-        return runners.pin_claude(board.accounts.claude_token)
+        return _pin(board, args.account)
     if args.command == "codex-login":
         return runners.codex_login(board.accounts.codex_home)
     overrides = {role.key: value for role in board.queue_roles if (value := getattr(args, _option(role)))}
@@ -95,6 +97,17 @@ def main(argv: list[str] | None = None) -> int:
         return _board_command(args, board, load_strategy(board), assignments, overrides, agent)
     except (SettingsError, StrategyError) as error:
         return _refuse(error)
+
+
+def _pin(board: Board, name: str | None) -> int:
+    """Store the token of the board's Claude account, or of the spare one called *name*."""
+    if name is None:
+        return runners.pin_claude(board.accounts.claude_token)
+    spares = board.accounts.claude_spares
+    if name not in spares:
+        there = f"there are: {', '.join(spares)}" if spares else "there is no spare account"
+        return _refuse(SettingsError(f"{settings.SETTINGS_FILE}: [accounts] has no {settings.SPARE_PREFIX}{name}, {there}"))
+    return runners.pin_claude(spares[name], spare=True)
 
 
 def _board_command(

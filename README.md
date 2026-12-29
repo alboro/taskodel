@@ -53,7 +53,8 @@ and its own account.
    itself goes into git is the project's choice; Taskodel works either way.
 6. If any role has a Claude preset: from the project's folder, run
    `~/PhpstormProjects/taskodel/bin/taskodel pin` and paste a token from
-   `claude setup-token` (the input is hidden). If any role has a Codex preset:
+   `claude setup-token` (the input is hidden); a spare account has a token of its own,
+   `pin --account=<name>` (see «Spare Claude accounts» below). If any role has a Codex preset:
    `~/PhpstormProjects/taskodel/bin/taskodel codex-login` signs in to ChatGPT in the
    board's own profile.
 7. `~/PhpstormProjects/taskodel/bin/taskodel status` shows what the board sees; `start`
@@ -94,7 +95,7 @@ current folder; without a command, it is `run`.
 | `start` | `check`, then switch the daemon on in launchd (on Linux, in systemd): it comes back after a crash and at login |
 | `stop` | switch it off until the next `start`; the runs already started finish |
 | `run` | the daemon in this terminal, until Ctrl-C; `--once`: one task, wait for its run (the gate's stages too); `--interval N`: seconds between looks at the board (60) |
-| `pin` | store the Claude token where `claude_token` says: in the keychain or in a file |
+| `pin` | store the Claude token where `claude_token` says: in the keychain or in a file; `--account=<name>`: the token of the spare account `claude_token.<name>` |
 | `codex-login` | sign in to ChatGPT in the board's Codex profile |
 | `migrate` | show how the board's task files get the properties header in place of their four old lines; `--write` rewrites them (see «Moving a board to the header» below) |
 
@@ -140,18 +141,36 @@ restart of a daemon.
 | Key | Meaning | Required |
 |---|---|---|
 | `claude_token` | where the Claude token lives: `keychain:<keychain item>` (macOS), `file:<path>` (any system: a file only you can read, its path absolute or with `~`; `pin` writes it) or `env:<VARIABLE>` (for `run`: a daemon that `start` switched on does not have your shell's variables) | if any role has a Claude preset |
+| `claude_token.<name>` | a spare Claude account: where its token lives, written the same way. There may be several, tried in the order of the file. The name is a lowercase Latin letter, then letters, digits, `_` and `-` | no |
 | `codex_home` | the board's own Codex profile: a path, absolute or with `~` | if any role has a Codex preset |
 
 A runner that no role uses has no entry in `[accounts]`: `status` says nothing about it
 and no sign-in is needed. A token is never written into the file: a value that does not
 look like a reference is an error, and the message does not repeat the value.
 
+**Spare Claude accounts.** With a second subscription the board need not wait for the
+first one's window to reset:
+
+```ini
+claude_token = keychain:example-board-claude-token
+claude_token.work = keychain:example-board-claude-token-work
+```
+
+Sign in to that account in `claude setup-token` and store its token with
+`bin/taskodel pin --account=work`. A role goes under the main account while it can; once
+that one is spent or not ready (no token, a run it broke), the same preset, model and
+effort go under the spare one, and only then the role's preset on the other runner. When
+the main account's window resets, new runs go under it again. Each account has a limit of
+its own, and `status` shows them all. The spare account's owner sees what is spent there,
+and its organization's rules for Claude Code apply to the runs: a company that has
+switched `auto` permissions off leaves an agent that may do little.
+
 ### `[role.<key>]`
 
 Roles go in the order of the file: a role's place is its number. A role key is a
 lowercase Latin letter followed by letters, digits and `_`; the board's words
 (`backlog`, `done`, `root`) and the command's options (`project`, `interval`, `once`,
-`write`, `help`) are not allowed.
+`write`, `account`, `help`) are not allowed.
 
 | Key | Meaning | Required |
 |---|---|---|
@@ -413,7 +432,9 @@ When a strategy lacks an answer, `check` and every other command name the missin
   does not mark its task: Claude's rejected `rate_limit_event`, or Codex's «You've hit
   your usage limit … try again at 2:55 AM». The runner rests until its window resets, plus
   a minute: the time comes from the run's log (Codex writes a local time, read as the
-  next such moment; a limit without a time rests the runner for 30 minutes). Meanwhile
+  next such moment; a limit without a time rests the runner for 30 minutes). With spare
+  Claude accounts it is the account that rests, and the role goes on under the next one:
+  below, «the runner is spent» means that all its accounts are. Meanwhile
   each role plays on its standby preset, and the task that has just run out is taken again
   at once on the other runner. When both runners are spent, the task waits for whichever
   resets first and goes to it. A role whose presets are all on one runner waits for that
@@ -427,7 +448,8 @@ When a strategy lacks an answer, `check` and every other command name the missin
   a 5xx one (no network, DNS, a server error), or Codex's failed turn on a dropped stream,
   a DNS error or a 5xx answer. The runner rests for five minutes, the same way as after a
   limit: the task stays in the queue and the role plays on its standby preset meanwhile;
-  `status` shows «no connection until …».
+  `status` shows «no connection until …». It rests with all its accounts: a spare one
+  would not get through either.
 - **A run its runner broke.** Whatever else a runner says when it ends a run with an error
   — Codex's failed turn in words no list knows («workspace routing discovery failed»),
   Claude's `result` with `is_error` (a 4xx answer, a bad token) — the task is not to blame
@@ -459,6 +481,7 @@ When a strategy lacks an answer, `check` and every other command name the missin
   than `quota_below` is left of the five-hour window, or less than `week_below` of the
   weekly one, the role's Codex preset plays. If Claude does not tell what is left, the
   chosen preset plays. If Codex is spent or not ready, Claude plays and is not asked.
+  With spare accounts the one the run would go under is asked.
 - **A run cut short goes on.** A run whose agent did some work and then ended on a limit or
   a lost connection leaves its changes in the working tree. The task's next run, on
   whichever runner, is told so: read what the task says and `git diff` of its files, and go
@@ -467,7 +490,9 @@ When a strategy lacks an answer, `check` and every other command name the missin
 - **A runner that is not available** (no token, no Codex sign-in, no CLI): a role plays
   on its standby preset, or waits while the other runners' tasks go on; `status` gives
   the reason.
-- **Accounts.** Claude runs under the project's token; sign-ins that would override the
+- **Accounts.** Claude runs under the project's token, or a spare account's while the main
+  one cannot; the session the test gate goes on with stays under the account of its run
+  while that one can. Sign-ins that would override the
   token (`ANTHROPIC_API_KEY` and the like) are removed from the run's environment.
   Codex runs in its own `codex_home` profile, and a sign-in with an API key is not
   accepted.

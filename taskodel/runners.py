@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -76,6 +76,34 @@ class Accounts:
 
     claude_token: SecretRef | None = None
     codex_home: Path | None = None
+    #: The spare Claude accounts: name → where the token lies, in the order they are tried after ``claude_token``.
+    claude_spares: Mapping[str, SecretRef] = field(default_factory=dict)
+
+    def of(self, provider: str, first: str | None = None) -> tuple[str, ...]:
+        """The accounts *provider* may run under, in the order they are tried; *first* goes before the others.
+
+        An account is called as its runner is («claude», «codex»), a spare one «claude.<name>»: so the
+        daemon's state keeps the limits of each.
+        """
+        spares = [f"{provider}.{name}" for name in self.claude_spares] if provider == "claude" else []
+        return tuple(sorted((provider, *spares), key=lambda account: account != first))
+
+    def claude_ref(self, account: str) -> SecretRef | None:
+        """Where the token of the Claude *account* lies."""
+        name = account.partition(".")[2]
+        return self.claude_spares.get(name) if name else self.claude_token
+
+
+def provider_of(account: str) -> str:
+    """The runner of *account* (``Accounts.of``)."""
+    return account.partition(".")[0]
+
+
+def account_name(account: str) -> str:
+    """How *account* is called in what the daemon says: «Claude», a spare one «Claude (work)»."""
+    provider, _, spare = account.partition(".")
+    name = NAMES.get(provider, provider)
+    return f"{name} ({spare})" if spare else name
 
 
 @dataclass(frozen=True)
@@ -120,6 +148,8 @@ def recorded_assignment(data: dict) -> Assignment:
 class Access:
     executable: str
     environment: dict[str, str]
+    #: The account it runs under (``Accounts.of``); ``None`` — the runner's only one.
+    account: str | None = None
 
 
 @dataclass(frozen=True)
@@ -232,8 +262,10 @@ def _to_file(ref: SecretRef, token: str) -> str:
 NAME_A_FILE = "the keychain is macOS's own, name a file in taskodel.ini: claude_token = file:~/.config/taskodel/claude-token"
 
 
-def pin_claude(ref: SecretRef | None, read_token=getpass.getpass) -> int:
-    """Store the Claude token the board runs under where the settings say: in the keychain or in a file."""
+def pin_claude(ref: SecretRef | None, read_token=getpass.getpass, *, spare: bool = False) -> int:
+    """Store the Claude token the board runs under where the settings say: in the keychain or in a file.
+
+    *spare*: it is the token of a spare account, which runs only while the one before it cannot."""
     if ref is None:
         print("[accounts] has no claude_token — the board does not need Claude")
         return 1
@@ -251,19 +283,21 @@ def pin_claude(ref: SecretRef | None, read_token=getpass.getpass) -> int:
     if wrong := store(ref, token):
         print(f"the {where} did not take the token: {wrong}", file=sys.stderr)
         return 1
-    print(f"the token is stored in the {where} ({ref.name}); Claude's runs will go under it")
+    when = " while the main account is spent or not ready" if spare else ""
+    print(f"the token is stored in the {where} ({ref.name}); Claude's runs will go under it{when}")
     return 0
 
 
-def _no_token(ref: SecretRef) -> str:
-    """Why the token *ref* names is not there, and what to do."""
+def _no_token(ref: SecretRef, account: str) -> str:
+    """Why the token *ref* of *account* names is not there, and what to do."""
     if ref.kind == "env":
         return f"in the environment ({ref.name})"
     if ref.kind == "file" and open_to_others(ref.path):
         return f"in the file: others may read it — chmod 600 {ref.name}"
     if ref.kind == "keychain" and not host.is_mac():
         return f"in the keychain: {NAME_A_FILE}"
-    return f"in the {ref.kind} — {board_command('pin')}"
+    spare = account.partition(".")[2]
+    return f"in the {ref.kind} — {board_command(f'pin --account={spare}' if spare else 'pin')}"
 
 
 def claude_environment(base: Mapping[str, str], token: str) -> dict[str, str]:
@@ -311,10 +345,11 @@ def _check_codex(executable: str, codex_home: Path) -> Readiness:
     if done.returncode != 0 or "Logged in using ChatGPT" not in done.stdout + done.stderr:
         return missing
     return Readiness("Codex: the sign-in with ChatGPT is confirmed for the board's profile",
-                     Access(executable, environment))
+                     Access(executable, environment, "codex"))
 
 
 def claude_account(access: Access) -> str:
+    name = account_name(access.account or "claude")
     try:
         done = subprocess.run(
             [access.executable, "auth", "status", "--json"], env=access.environment,
@@ -322,14 +357,15 @@ def claude_account(access: Access) -> str:
         )
         seen = json.loads(done.stdout)
     except (OSError, subprocess.TimeoutExpired, ValueError):
-        return "Claude: the token is pinned, could not check the account"
+        return f"{name}: the token is pinned, could not check the account"
     who = seen.get("email") or seen.get("authMethod") or "?"
     org = f" ({seen['orgName']})" if seen.get("orgName") else ""
-    return f"Claude: {who}{org}"
+    return f"{name}: {who}{org}"
 
 
-def check(provider: Provider, accounts: Accounts, *, identify: bool = False) -> Readiness:
-    """Whether *provider* can run under the board's *accounts*, and how."""
+def check(account: str, accounts: Accounts, *, identify: bool = False) -> Readiness:
+    """Whether a runner can run under *account*, one of the board's *accounts* (``Accounts.of``), and how."""
+    provider = provider_of(account)
     executable = find_cli(provider)
     if executable is None:
         return Readiness(f"{provider}: CLI not found")
@@ -337,11 +373,11 @@ def check(provider: Provider, accounts: Accounts, *, identify: bool = False) -> 
         if accounts.codex_home is None:
             return Readiness("Codex: [accounts] has no codex_home")
         return _check_codex(executable, accounts.codex_home)
-    ref = accounts.claude_token
+    ref, name = accounts.claude_ref(account), account_name(account)
     if ref is None:
-        return Readiness("Claude: [accounts] has no claude_token")
+        return Readiness(f"{name}: [accounts] has no {account.replace('claude', 'claude_token', 1)}")
     token = secret(ref)
     if token is None:
-        return Readiness(f"Claude: the board's token is not available {_no_token(ref)}")
-    access = Access(executable, claude_environment(os.environ, token))
-    return Readiness(claude_account(access) if identify else "Claude: the board's token is pinned", access)
+        return Readiness(f"{name}: the board's token is not available {_no_token(ref, account)}")
+    access = Access(executable, claude_environment(os.environ, token), account)
+    return Readiness(claude_account(access) if identify else f"{name}: the board's token is pinned", access)

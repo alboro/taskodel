@@ -309,13 +309,14 @@ def start_gate(state: State, run: Run, board: Board, strategy: Strategy) -> Run 
 def resume(state: State, run: Run, board: Board, available: Availability, stage: str, prompt: str) -> Run | str:
     """Go on with the agent's session in *stage*, told *prompt*; a string — why it cannot."""
     record = run.record
-    access = available.access(record.provider)
+    # Under the account it began with while that one can go on: the session lies on this machine, any of them can.
+    access = available.access(record.provider, record.account)
     if access is None:
         return available.why_not(record.provider)
     session = record.session or codex_session(board.logs / record.log)
     if session is None:
         return "do not know which session to go on with"
-    record = replace(record, stage=stage, fixes=record.fixes + (stage == FIX), session=session)
+    record = replace(record, stage=stage, fixes=record.fixes + (stage == FIX), session=session, account=access.account)
     record = replace(record, step_log=step_log(record, stage))
     assignment = runners.Assignment(record.provider, record.model, record.effort)
     command = runners.resume_command(assignment, access.executable, session, prompt)
@@ -392,7 +393,7 @@ def session_ended(state: State, run: Run, stuck: dict[str, str], board: Board, s
     beyond the run's role (the agent may have sent it back itself, to wait for the owner, say); else the run ends."""
     record = run.record
     if limited is not None:  # it ended on a limit: its stage is left to a fresh run
-        why = f"the session was cut short: {limit_message(record.provider, limited)}"
+        why = f"the session was cut short: {limit_message(record.account_key, limited)}"
         if record.stage == BACK:
             sent_back(state, board, strategy, record, why)
         else:

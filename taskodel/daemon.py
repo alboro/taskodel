@@ -11,7 +11,7 @@ else. The run holds its lane's lock (``locks.py``) until it exits, even when the
 stopped or restarted. A task that did not change in its run is skipped until somebody
 changes it, also across restarts (``state.json``). A run that ran out of its runner's
 subscription is not the task's fault: the runner rests until its window resets, and the
-role plays on its preset of the other runner meanwhile. Nor is a run that could not reach
+role plays under a spare account or on its preset of the other runner meanwhile. Nor is a run that could not reach
 its runner's API (no network, a server error): the runner rests ``OUTAGE_REST_SECONDS``. Nor
 is a run its runner broke in any other words: the runner rests, longer after each break in a
 row, and the task stays in the queue. A role
@@ -53,7 +53,7 @@ def in_flight(task: Task, running: Sequence[RunRecord]) -> bool:
 
 def runnable_job(
     board: Board, strategy: Strategy, stuck: Mapping[str, str], assignments: Mapping[str, runners.Assignment],
-    readiness: dict[runners.Provider, runners.Readiness], *, limits: dict[str, activity.LimitHit] | None = None,
+    readiness: dict[str, runners.Readiness], *, limits: dict[str, activity.LimitHit] | None = None,
     lane: str | None = None, running: Sequence[RunRecord] = (), cut: Mapping[str, str] | None = None,
 ) -> RunnableJob | None:
     """The first task in the order of ``queue.queue``, that one of its role's runners can take now.
@@ -72,7 +72,8 @@ def runnable_job(
         chosen = selection(wanted, available)
         if chosen is not None:
             assignment, access, note = chosen
-            note = note if wanted is usual else "the task names its model"
+            if wanted is not usual:
+                note = "the task names its model" + (f"; {note}" if note else "")
             return RunnableJob(role, task, assignment, access, note, (cut or {}).get(task.label))
     return None
 
@@ -125,10 +126,10 @@ def _ended(state: State, run: Run, stuck: dict[str, str], board: Board, strategy
     if record.stage == gate.GATE:
         return gate.gate_ended(state, run, stuck, board, strategy, available, watched)
     seen = run_activity(board.logs, record)
-    limited = with_reset(_hit(seen, record, strategy), state.runner_breaks.get(record.provider, 0))
+    limited = with_reset(_hit(seen, record, strategy), state.runner_breaks.get(record.account_key, 0))
     if record.stage == AGENT:
-        count_break(state, record.provider, limited)
-    remember_limit(state, record.provider, limited)
+        count_break(state, record.account_key, limited)
+    remember_limit(state, record.account_key, limited)
     if record.stage != AGENT:
         return gate.session_ended(state, run, stuck, board, strategy, limited, watched)
     if limited is None and record.gate and gate.went_on(board, strategy, record):
@@ -210,12 +211,12 @@ def serve(
     stuck = dict(state.stuck)
     #: Lane → the run this daemon started in it.
     runs: dict[str, Run] = {}
-    last_failures: dict[runners.Provider, str] = {}
+    last_failures: dict[str, str] = {}
     look = Look(strategy)
     try:
         while True:
             forget_reset_limits(state)
-            readiness: dict[runners.Provider, runners.Readiness] = {}
+            readiness: dict[str, runners.Readiness] = {}
             available = Availability(board, state.limits, readiness)
             if not _go_on(state, runs, stuck, board, strategy, available, look):
                 save_state(logs, state)
@@ -244,9 +245,9 @@ def serve(
                 finally:
                     if lane not in runs:
                         os.close(lock)
-            failures = {provider: ready.message for provider, ready in readiness.items() if ready.access is None}
-            for provider, message in failures.items():
-                if last_failures.get(provider) != message:
+            failures = {account: ready.message for account, ready in readiness.items() if ready.access is None}
+            for account, message in failures.items():
+                if last_failures.get(account) != message:
                     say(message)
             last_failures = failures
             state.stuck = stuck_to_keep(stuck, strategy)

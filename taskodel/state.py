@@ -74,6 +74,13 @@ class RunRecord:
     gate_lane: str | None = None
     #: The commit the gate tests (or last tested): the project's last one when the gate began.
     commit: str | None = None
+    #: The account the run goes under (``runners.Accounts.of``); ``None`` — its runner's only one.
+    account: str | None = None
+
+    @property
+    def account_key(self) -> str:
+        """The account whose limits the run spends, as ``State.limits`` calls it."""
+        return self.account or self.provider
 
     @property
     def waits(self) -> bool:
@@ -92,8 +99,9 @@ class State:
     last: RunRecord | None = None
     #: Tasks that did not change in their run: key → fingerprint.
     stuck: dict[str, str] = field(default_factory=dict)
-    #: Runner → its spent subscription: until when (Unix time) and the window, from the log of a run
-    #: that ran out of it (or, for Codex, its own session log). Gone once the window resets.
+    #: Account (``runners.Accounts.of``: the runner's name, «claude.<name>» for a spare one) → its spent
+    #: subscription: until when (Unix time) and the window, from the log of a run that ran out of it (or,
+    #: for Codex, its own session log). Gone once the window resets.
     limits: dict[str, LimitHit] = field(default_factory=dict)
     #: The assignments of the running daemon, including any startup overrides: role key → who plays it.
     assignments: dict[str, runners.Assignment] = field(default_factory=dict)
@@ -101,7 +109,7 @@ class State:
     returns: dict[str, int] = field(default_factory=dict)
     #: Task label → the runner whose run of it ended on a limit midway: the next run goes on with its work.
     cut: dict[str, str] = field(default_factory=dict)
-    #: Runner → how many of its runs in a row it broke (``activity.BREAK_WINDOW``): its rest grows with it.
+    #: Account → how many of its runs in a row its runner broke (``activity.BREAK_WINDOW``): its rest grows with it.
     runner_breaks: dict[str, int] = field(default_factory=dict)
     #: Task label → how many of its runs in a row broke after their agent had begun to work.
     task_breaks: dict[str, int] = field(default_factory=dict)
@@ -120,8 +128,8 @@ def _runs(data: dict) -> list[RunRecord]:
 
 def _limits(data: dict) -> dict[str, LimitHit]:
     limits = {
-        provider: LimitHit(int(given["resets_at"]), given.get("window"), given.get("detail"))
-        for provider, given in (data.get("limits") or {}).items() if provider in runners.PROVIDERS
+        account: LimitHit(int(given["resets_at"]), given.get("window"), given.get("detail"))
+        for account, given in (data.get("limits") or {}).items() if runners.provider_of(account) in runners.PROVIDERS
     }
     if "limits" not in data and data.get("paused_until"):  # a state of an earlier version: Claude's limit only
         limits["claude"] = LimitHit(int(data["paused_until"]), data.get("paused_window"))
@@ -143,7 +151,7 @@ def load_state(logs: Path) -> State:
                          for role, assignment in (data.get("assignments") or {}).items()},
             returns={label: int(times) for label, times in (data.get("returns") or {}).items()},
             cut=dict(data.get("cut") or {}),
-            runner_breaks={provider: int(times) for provider, times in (data.get("runner_breaks") or {}).items()},
+            runner_breaks={account: int(times) for account, times in (data.get("runner_breaks") or {}).items()},
             task_breaks={label: int(times) for label, times in (data.get("task_breaks") or {}).items()},
         )
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
