@@ -131,7 +131,7 @@ def launch(job: RunnableJob, lock: int, board: Board, strategy: Strategy) -> Run
     command = runners.command(assignment, access.executable, prompt, f"board {task.place} {task.label}", session)
     log = board.logs / log_name(datetime.now(), task)
     process = start_agent(command, log, board, access, lock)
-    under = f" under {runners.account_name(access.account)}" if access.account not in (None, assignment.provider) else ""
+    under = f" under {runners.account_name(access.account)}" if runners.alias_of(access.account or "") else ""
     say(f"{task.place}: task {task.label} → {assignment.label}{under}, log {log.name}")
     if job.note:
         say(f"{role.title}: {job.note}")
@@ -177,7 +177,7 @@ def finish(
         say(f"{place}: task {label} — no connection to {name} (code {code}); the task stays in the queue, "
             f"the next try after {reset_time(limit)}")
     elif limit is not None:
-        # Not the task's fault: it is taken again under a spare account, on the other runner, or once the window resets.
+        # Not the task's fault: it is taken again under the next account, on the other runner, or once the window resets.
         reset = f", resets {reset_time(limit)}" if limit.resets_at else ""
         name = runners.account_name(record.account_key)
         say(f"{place}: task {label} — the {name} limit ran out (code {code}){reset}; the task stays in the queue")

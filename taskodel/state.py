@@ -74,7 +74,7 @@ class RunRecord:
     gate_lane: str | None = None
     #: The commit the gate tests (or last tested): the project's last one when the gate began.
     commit: str | None = None
-    #: The account the run goes under (``runners.Accounts.of``); ``None`` — its runner's only one.
+    #: The account the run goes under (``runners.account_key``); ``None`` — a run of an earlier version.
     account: str | None = None
 
     @property
@@ -99,7 +99,7 @@ class State:
     last: RunRecord | None = None
     #: Tasks that did not change in their run: key → fingerprint.
     stuck: dict[str, str] = field(default_factory=dict)
-    #: Account (``runners.Accounts.of``: the runner's name, «claude.<name>» for a spare one) → its spent
+    #: Account (``runners.account_key``: the runner's name, «claude.<alias>» for one with an alias) → its spent
     #: subscription: until when (Unix time) and the window, from the log of a run that ran out of it (or,
     #: for Codex, its own session log). Gone once the window resets.
     limits: dict[str, LimitHit] = field(default_factory=dict)

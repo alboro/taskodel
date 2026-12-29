@@ -74,7 +74,7 @@ def test_a_new_board_from_the_examples(tmp_path, home, no_accounts, settings, st
     lines = status.status_lines(board, made, settings.assignments(board), new / "agent.plist")
     assert "Next in the queue: nothing to take" in lines
     assert not any("codex" in line.lower() for line in lines)
-    assert board.accounts.claude_token == runners.SecretRef("keychain", "example-board-claude-token")
+    assert board.accounts.claude["claude"] == runners.SecretRef("keychain", "example-board-claude-token")
 
     reviewer = board.strategy_settings[board.queue_roles[0].key]
     (new / board.strategy_settings["root"] / reviewer / "1-first.md").write_text("# 1. Первая\n", encoding="utf-8")

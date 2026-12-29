@@ -157,18 +157,18 @@ def test_one_role_at_the_board_root_and_no_codex(project, settings):
     assert [role.key for role in board.roles] == ["doer"]
     assert [role.key for role in board.queue_roles] == ["doer"]
     assert list(settings.assignments(board)) == ["doer"]
-    assert board.accounts.codex_home is None
+    assert board.accounts.codex == {}
     assert board.label == "local.site.board-daemon"
 
 
 def test_secrets_are_named_never_written(project, runners, home):
     accounts = project.board().accounts
 
-    assert accounts.claude_token == runners.SecretRef("keychain", "demo-board-claude-token")
-    assert accounts.codex_home == home / ".codex-demo-board"
+    assert accounts.claude == {"claude": runners.SecretRef("keychain", "demo-board-claude-token")}
+    assert accounts.codex == {"codex": home / ".codex-demo-board"}
 
     project.write_ini(DEMO_INI.replace("keychain:demo-board-claude-token", "env:DEMO_BOARD_TOKEN"))
-    assert project.board().accounts.claude_token == runners.SecretRef("env", "DEMO_BOARD_TOKEN")
+    assert project.board().accounts.claude == {"claude": runners.SecretRef("env", "DEMO_BOARD_TOKEN")}
 
 
 def test_a_token_itself_is_not_a_place_to_take_it_from(project, settings):

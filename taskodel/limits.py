@@ -9,15 +9,15 @@ Nor is a run that could not reach its runner's API (no network, a server error):
 rests ``OUTAGE_REST_SECONDS``. Nor is a run its runner broke in any other words: the runner
 rests ``break_rest`` — longer after each break in a row.
 
-Claude may have spare accounts (``claude_token.<name>``): then it is the account that is spent or
-rests, and the role plays on its own preset under the next one, before it goes to the other runner.
+A runner may have several accounts: then it is the account that is spent or rests, and the role plays
+on its own preset under the next one in the order of the settings, before it goes to the other runner.
 A lost connection is the runner's: it holds all its accounts.
 """
 
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 
@@ -120,17 +120,18 @@ class Availability:
     limits: dict[str, activity.LimitHit]
     #: Account → whether it can run; only those that were asked for.
     readiness: dict[str, runners.Readiness] = field(default_factory=dict)
-    codex_looked: bool = False
+    #: The Codex accounts whose session logs were read.
+    codex_looked: set[str] = field(default_factory=set)
 
     def limit(self, account: str) -> activity.LimitHit | None:
-        if account == "codex" and not self.codex_looked and "codex" not in self.limits:
+        if runners.provider_of(account) == "codex" and account not in self.codex_looked and account not in self.limits:
             # Codex's own session log may already tell that its window is spent.
-            self.codex_looked = True
-            seen = activity.codex_use(self.board.accounts.codex_home)
+            self.codex_looked.add(account)
+            seen = activity.codex_use(self.board.accounts.codex.get(account))
             learned = seen.limit(time.time()) if seen else None
             if learned is not None:
-                self.limits["codex"] = learned
-                say(f"{limit_message('codex', learned)} (by the log of its last session)")
+                self.limits[account] = learned
+                say(f"{limit_message(account, learned)} (by the log of its last session)")
         return limit_of(self.limits, account)
 
     def access(self, provider: runners.Provider, first: str | None = None) -> runners.Access | None:
@@ -147,29 +148,33 @@ class Availability:
                 return found
         return None
 
-    def _why_not(self, account: str) -> str:
+    def _why_not_one(self, account: str) -> str:
         hit = self.limit(account)
         if hit is not None:
             return limit_message(account, hit)
         ready = self.readiness.get(account)
         return ready.message if ready else f"{runners.account_name(account)} is not available"
 
+    def _why_none_of(self, accounts: Iterable[str]) -> str:
+        return "; ".join(dict.fromkeys(self._why_not_one(account) for account in accounts))
+
     def why_not(self, provider: runners.Provider) -> str:
         """Why *provider* cannot run now: what holds each of its accounts."""
-        return "; ".join(dict.fromkeys(self._why_not(account) for account in self.board.accounts.of(provider)))
+        return (self._why_none_of(self.board.accounts.of(provider))
+                or f"{runners.account_name(provider)} has no account in [accounts]")
 
-    def why_spare(self, access: runners.Access) -> str | None:
-        """Why a run goes under a spare account; ``None`` — it goes under its runner's main one."""
-        account = access.account
-        if account is None or account == runners.provider_of(account):
-            return None
-        return f"{self._why_not(runners.provider_of(account))} — goes under {runners.account_name(account)}"
+    def why_next(self, access: runners.Access) -> str | None:
+        """Why a run goes under an account that is not its runner's first: what holds those before it;
+        ``None`` — it goes under the first."""
+        listed = self.board.accounts.of(runners.provider_of(access.account)) if access.account else ()
+        before = listed[:listed.index(access.account)] if access.account in listed else ()
+        return f"{self._why_none_of(before)} — goes under {runners.account_name(access.account)}" if before else None
 
 
 def selection(
     assignment: runners.Assignment, available: Availability,
 ) -> tuple[runners.Assignment, runners.Access, str | None] | None:
-    """Who plays the role now, how to run it and why it is not the role's own preset or its main account.
+    """Who plays the role now, how to run it and why it is not the role's own preset under its runner's first account.
 
     The role's own preset, while its runner is ready and its subscription not spent, under the first
     account that can; else the role's preset on the other runner (``standby``), if that one can.
@@ -184,10 +189,10 @@ def selection(
         if other is None:
             return None
         return standby, other, f"{available.why_not(assignment.provider)} — plays on {standby.label}"
-    spare = available.why_spare(own)
+    turn = available.why_next(own)
     fallback = assignment.quota_fallback
     if fallback is None or standby is None or (other := available.access(standby.provider)) is None:
-        return assignment, own, spare
+        return assignment, own, turn
     quota = activity.probe_claude_quota(assignment.model, own)
     if quota.below(fallback.below_percent):
         left = f"{quota.remaining_percent:g} % < {fallback.below_percent} %"
@@ -198,5 +203,5 @@ def selection(
     watched = [left for left, percent in ((quota.remaining_percent, fallback.below_percent),
                                           (quota.week_remaining_percent, fallback.week_below)) if percent is not None]
     if all(left is None for left in watched):
-        return assignment, own, spare or "Claude did not tell what is left of its limits, the chosen model is used"
-    return assignment, own, spare
+        return assignment, own, turn or "Claude did not tell what is left of its limits, the chosen model is used"
+    return assignment, own, turn

@@ -164,7 +164,7 @@ def test_a_token_others_may_read_is_not_used(runners, home, monkeypatch):
     path.chmod(0o640)
     monkeypatch.setattr(runners, "find_cli", lambda provider: "/bin/claude")
 
-    ready = runners.check("claude", runners.Accounts(claude_token=runners.SecretRef("file", str(path))))
+    ready = runners.check("claude", runners.Accounts(claude={"claude": runners.SecretRef("file", str(path))}))
 
     assert ready.access is None
     assert ready.message.endswith(f"others may read it — chmod 600 {path}")
@@ -183,4 +183,4 @@ def test_linux_has_no_keychain_and_says_what_to_write(runners, linux, monkeypatc
 
     assert runners.pin_claude(ref, read_token=lambda prompt: pytest.fail("asked for a token")) == 1
     assert "claude_token = file:" in capsys.readouterr().out
-    assert "claude_token = file:" in runners.check("claude", runners.Accounts(claude_token=ref)).message
+    assert "claude_token = file:" in runners.check("claude", runners.Accounts(claude={"claude": ref})).message

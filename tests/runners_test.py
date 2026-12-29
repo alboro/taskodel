@@ -97,7 +97,7 @@ def test_pin_writes_only_to_a_keychain_item_the_settings_name(runners, monkeypat
 def test_claude_without_its_token_names_the_command_that_pins_it(runners, monkeypatch):
     monkeypatch.setattr(runners, "secret", lambda ref: None)
     monkeypatch.setattr(runners, "find_cli", lambda provider: "/bin/claude")
-    accounts = runners.Accounts(claude_token=runners.SecretRef("keychain", "demo-board-claude-token"))
+    accounts = runners.Accounts(claude={"claude": runners.SecretRef("keychain", "demo-board-claude-token")})
 
     ready = runners.check("claude", accounts)
 
@@ -110,7 +110,7 @@ def test_claude_runs_under_the_token_the_settings_name(runners, monkeypatch):
     monkeypatch.setattr(runners, "find_cli", lambda provider: "/bin/claude")
     monkeypatch.setenv("DEMO_BOARD_TOKEN", "sk-ant-oat01-token")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "work-key")
-    accounts = runners.Accounts(claude_token=runners.SecretRef("env", "DEMO_BOARD_TOKEN"))
+    accounts = runners.Accounts(claude={"claude": runners.SecretRef("env", "DEMO_BOARD_TOKEN")})
 
     access = runners.check("claude", accounts).access
 
@@ -123,7 +123,7 @@ def test_codex_uses_an_isolated_chatgpt_login_for_both_probe_and_launch(runners,
     monkeypatch.setattr(runners, "find_cli", lambda runner: "/bin/codex")
     monkeypatch.setenv("OPENAI_API_KEY", "inherited-test-api-key")
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "desktop"))
-    accounts = runners.Accounts(codex_home=tmp_path)
+    accounts = runners.Accounts(codex={"codex": tmp_path})
     calls = []
 
     def cli(command, **kwargs):
@@ -170,7 +170,7 @@ def test_codex_does_not_accept_an_api_key_login(runners, tmp_path, monkeypatch):
     monkeypatch.setattr(runners.subprocess, "run", lambda command, **kw:
                         runners.subprocess.CompletedProcess(command, 0, "", "Logged in using an API key\n"))
 
-    result = runners.check("codex", runners.Accounts(codex_home=tmp_path))
+    result = runners.check("codex", runners.Accounts(codex={"codex": tmp_path}))
 
     assert result.access is None
     assert _runs(result.message, "codex-login")

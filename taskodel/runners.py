@@ -70,40 +70,57 @@ class SecretRef:
         return f"{self.kind}:{self.name}"
 
 
-@dataclass(frozen=True)
-class Accounts:
-    """The accounts a board's runners go under; a runner the board does not use has none."""
-
-    claude_token: SecretRef | None = None
-    codex_home: Path | None = None
-    #: The spare Claude accounts: name → where the token lies, in the order they are tried after ``claude_token``.
-    claude_spares: Mapping[str, SecretRef] = field(default_factory=dict)
-
-    def of(self, provider: str, first: str | None = None) -> tuple[str, ...]:
-        """The accounts *provider* may run under, in the order they are tried; *first* goes before the others.
-
-        An account is called as its runner is («claude», «codex»), a spare one «claude.<name>»: so the
-        daemon's state keeps the limits of each.
-        """
-        spares = [f"{provider}.{name}" for name in self.claude_spares] if provider == "claude" else []
-        return tuple(sorted((provider, *spares), key=lambda account: account != first))
-
-    def claude_ref(self, account: str) -> SecretRef | None:
-        """Where the token of the Claude *account* lies."""
-        name = account.partition(".")[2]
-        return self.claude_spares.get(name) if name else self.claude_token
+def account_key(provider: str, alias: str | None = None) -> str:
+    """How the daemon's state calls an account: as its runner («claude», «codex»), one with an alias «claude.<alias>»."""
+    return f"{provider}.{alias}" if alias else provider
 
 
 def provider_of(account: str) -> str:
-    """The runner of *account* (``Accounts.of``)."""
+    """The runner of *account* (``account_key``)."""
     return account.partition(".")[0]
 
 
+def alias_of(account: str) -> str:
+    """The alias of *account*; an empty string — it has none."""
+    return account.partition(".")[2]
+
+
 def account_name(account: str) -> str:
-    """How *account* is called in what the daemon says: «Claude», a spare one «Claude (work)»."""
-    provider, _, spare = account.partition(".")
+    """How *account* is called in what the daemon says: «Claude», one with an alias «Claude (work)»."""
+    provider, alias = provider_of(account), alias_of(account)
     name = NAMES.get(provider, provider)
-    return f"{name} ({spare})" if spare else name
+    return f"{name} ({alias})" if alias else name
+
+
+@dataclass(frozen=True)
+class Accounts:
+    """The accounts a board's runners go under (``account_key``), each runner's in the order they are tried.
+
+    However many there are, none is above another: only the order tells which goes first. A runner the
+    board does not use has none.
+    """
+
+    #: Claude's: where the token of each lies.
+    claude: Mapping[str, SecretRef] = field(default_factory=dict)
+    #: Codex's: the profile of each.
+    codex: Mapping[str, Path] = field(default_factory=dict)
+
+    def of(self, provider: str, first: str | None = None) -> tuple[str, ...]:
+        """The accounts of *provider* in the order they are tried; *first* goes before the others."""
+        listed = {"claude": self.claude, "codex": self.codex}[provider]
+        return tuple(sorted(listed, key=lambda account: account != first))
+
+    def meant(self, provider: str, alias: str | None) -> str | None:
+        """The account of *provider* a person means by *alias*; with none given, the one that has none, or the
+        only one there is. ``None`` — the runner has no account; ``LookupError`` says which there are."""
+        listed = self.of(provider)
+        if account_key(provider, alias) in listed:
+            return account_key(provider, alias)
+        if alias is None and len(listed) < 2:
+            return listed[0] if listed else None
+        there = ", ".join(map(account_name, listed)) or "none"
+        asked = "say which account with --account=<alias>" if alias is None else f"no account --account={alias}"
+        raise LookupError(f"{asked}, in [accounts] there are: {there}")
 
 
 @dataclass(frozen=True)
@@ -148,7 +165,7 @@ def recorded_assignment(data: dict) -> Assignment:
 class Access:
     executable: str
     environment: dict[str, str]
-    #: The account it runs under (``Accounts.of``); ``None`` — the runner's only one.
+    #: The account it runs under (``account_key``); ``None`` — nobody has said which.
     account: str | None = None
 
 
@@ -262,10 +279,8 @@ def _to_file(ref: SecretRef, token: str) -> str:
 NAME_A_FILE = "the keychain is macOS's own, name a file in taskodel.ini: claude_token = file:~/.config/taskodel/claude-token"
 
 
-def pin_claude(ref: SecretRef | None, read_token=getpass.getpass, *, spare: bool = False) -> int:
-    """Store the Claude token the board runs under where the settings say: in the keychain or in a file.
-
-    *spare*: it is the token of a spare account, which runs only while the one before it cannot."""
+def pin_claude(ref: SecretRef | None, read_token=getpass.getpass) -> int:
+    """Store the Claude token the board runs under where the settings say: in the keychain or in a file."""
     if ref is None:
         print("[accounts] has no claude_token — the board does not need Claude")
         return 1
@@ -283,9 +298,13 @@ def pin_claude(ref: SecretRef | None, read_token=getpass.getpass, *, spare: bool
     if wrong := store(ref, token):
         print(f"the {where} did not take the token: {wrong}", file=sys.stderr)
         return 1
-    when = " while the main account is spent or not ready" if spare else ""
-    print(f"the token is stored in the {where} ({ref.name}); Claude's runs will go under it{when}")
+    print(f"the token is stored in the {where} ({ref.name}); Claude's runs will go under it")
     return 0
+
+
+def _sign_in_command(word: str, account: str) -> str:
+    """The command that signs *account* in, as a hint shows it."""
+    return board_command(f"{word} --account={alias_of(account)}" if alias_of(account) else word)
 
 
 def _no_token(ref: SecretRef, account: str) -> str:
@@ -296,8 +315,7 @@ def _no_token(ref: SecretRef, account: str) -> str:
         return f"in the file: others may read it — chmod 600 {ref.name}"
     if ref.kind == "keychain" and not host.is_mac():
         return f"in the keychain: {NAME_A_FILE}"
-    spare = account.partition(".")[2]
-    return f"in the {ref.kind} — {board_command(f'pin --account={spare}' if spare else 'pin')}"
+    return f"in the {ref.kind} — {_sign_in_command('pin', account)}"
 
 
 def claude_environment(base: Mapping[str, str], token: str) -> dict[str, str]:
@@ -330,8 +348,9 @@ def codex_login(codex_home: Path | None) -> int:
         return 1
 
 
-def _check_codex(executable: str, codex_home: Path) -> Readiness:
-    missing = Readiness(f"Codex: the board needs a sign-in to ChatGPT — {board_command('codex-login')}")
+def _check_codex(executable: str, codex_home: Path, account: str) -> Readiness:
+    name = account_name(account)
+    missing = Readiness(f"{name}: the board needs a sign-in to ChatGPT — {_sign_in_command('codex-login', account)}")
     if not codex_home.is_dir():
         return missing
     environment = codex_environment(codex_home)
@@ -341,11 +360,11 @@ def _check_codex(executable: str, codex_home: Path) -> Readiness:
             capture_output=True, text=True, timeout=PROBE_TIMEOUT,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        return Readiness(f"Codex: could not check the sign-in ({error})")
+        return Readiness(f"{name}: could not check the sign-in ({error})")
     if done.returncode != 0 or "Logged in using ChatGPT" not in done.stdout + done.stderr:
         return missing
-    return Readiness("Codex: the sign-in with ChatGPT is confirmed for the board's profile",
-                     Access(executable, environment, "codex"))
+    return Readiness(f"{name}: the sign-in with ChatGPT is confirmed for the board's profile",
+                     Access(executable, environment, account))
 
 
 def claude_account(access: Access) -> str:
@@ -364,18 +383,17 @@ def claude_account(access: Access) -> str:
 
 
 def check(account: str, accounts: Accounts, *, identify: bool = False) -> Readiness:
-    """Whether a runner can run under *account*, one of the board's *accounts* (``Accounts.of``), and how."""
-    provider = provider_of(account)
+    """Whether a runner can run under *account*, one of the board's *accounts*, and how."""
+    provider, name = provider_of(account), account_name(account)
     executable = find_cli(provider)
     if executable is None:
         return Readiness(f"{provider}: CLI not found")
     if provider == "codex":
-        if accounts.codex_home is None:
-            return Readiness("Codex: [accounts] has no codex_home")
-        return _check_codex(executable, accounts.codex_home)
-    ref, name = accounts.claude_ref(account), account_name(account)
+        home = accounts.codex.get(account)
+        return _check_codex(executable, home, account) if home else Readiness(f"{name}: not in [accounts]")
+    ref = accounts.claude.get(account)
     if ref is None:
-        return Readiness(f"{name}: [accounts] has no {account.replace('claude', 'claude_token', 1)}")
+        return Readiness(f"{name}: not in [accounts]")
     token = secret(ref)
     if token is None:
         return Readiness(f"{name}: the board's token is not available {_no_token(ref, account)}")

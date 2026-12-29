@@ -12,12 +12,15 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from .runners import PROVIDERS, Accounts, Assignment, QuotaFallback, SecretRef
+from .runners import NAMES, PROVIDERS, Accounts, Assignment, QuotaFallback, SecretRef, account_key
 
 SETTINGS_FILE = "taskodel.ini"
 DEFAULT_STRATEGY = "folders"
 BOARD_KEYS = ("project", "strategy", "rules", "logs", "branch", "remote")
-ACCOUNT_KEYS = ("claude_token", "claude_token.<name>", "codex_home")
+ACCOUNT_KEYS = ("claude_token", "claude_token.<alias>", "codex_home", "codex_home.<alias>")
+#: The key of a runner's account, whose alias may follow after a dot → the runner.
+ACCOUNT_RUNNERS = {"claude_token": "claude", "codex_home": "codex"}
+ALIAS = re.compile(r"[a-z0-9][a-z0-9_-]*")
 ROLE_KEYS = (
     "title", "deps_reached", "needs_section", "lane", "default", "preset.<name>", "quota_below", "week_below",
     "quota_switch_to", "gate", "epic_gate", "gate_lane",
@@ -28,9 +31,6 @@ PROJECT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 ROLE_KEY = re.compile(r"[a-z][a-z0-9_]*")
 ROLE_SECTION = "role."
 PRESET_PREFIX = "preset."
-#: A spare Claude account: its name follows.
-SPARE_PREFIX = "claude_token."
-SPARE_NAME = re.compile(r"[a-z][a-z0-9_-]*")
 BACKLOG = "backlog"
 DONE = "done"
 #: The lane of a role without ``lane``: the roles of one lane run one at a time, lanes side by side.
@@ -247,45 +247,38 @@ def _role(key: str, number: int, given: Mapping[str, str]) -> Role:
     )
 
 
-def _claude_ref(key: str, text: str) -> SecretRef:
+def _sign_in(key: str, runner: str, text: str) -> SecretRef | Path:
+    """Where the sign-in of an account lies: Claude's token, Codex's own profile."""
+    if runner == "codex":
+        home = Path(os.path.expanduser(text))
+        if not home.is_absolute():
+            raise _fail("accounts", key, "needs a path with ~ or an absolute one")
+        return home
     try:
         return SecretRef.parse(text)
     except ValueError as error:
         raise _fail("accounts", key, str(error)) from error
 
 
-def _claude_spares(given: Mapping[str, str], main: SecretRef | None) -> dict[str, SecretRef]:
-    """The spare Claude accounts in the order of the file: name → where the token lies."""
-    spares: dict[str, SecretRef] = {}
-    for key, text in given.items():
-        if not key.startswith(SPARE_PREFIX):
-            continue
-        name = key[len(SPARE_PREFIX):]
-        if not SPARE_NAME.fullmatch(name):
-            raise _fail("accounts", key, "a spare account's name is a lowercase Latin letter, then letters, "
-                                         "digits, _ and -")
-        if main is None:
-            raise _fail("accounts", key, "a spare account, only together with claude_token")
-        ref = _claude_ref(key, text.strip())
-        if ref == main or ref in spares.values():
-            raise _fail("accounts", key, "names the same place as another account: each has a token of its own")
-        spares[name] = ref
-    return spares
-
-
 def _accounts(given: Mapping[str, str], roles: tuple[Role, ...]) -> Accounts:
-    _only("accounts", {key: text for key, text in given.items() if not key.startswith(SPARE_PREFIX)}, ACCOUNT_KEYS)
-    runners_used = {assignment.provider for role in roles for assignment in role.presets.values()}
-    token, home = given.get("claude_token", "").strip(), given.get("codex_home", "").strip()
-    if "claude" in runners_used and not token:
-        raise _fail("accounts", "claude_token", "the key is required: a role has a Claude preset")
-    if "codex" in runners_used and not home:
-        raise _fail("accounts", "codex_home", "the key is required: a role has a Codex preset")
-    claude_token = _claude_ref("claude_token", token) if token else None
-    codex_home = Path(os.path.expanduser(home)) if home else None
-    if codex_home is not None and not codex_home.is_absolute():
-        raise _fail("accounts", "codex_home", "needs a path with ~ or an absolute one")
-    return Accounts(claude_token, codex_home, _claude_spares(given, claude_token))
+    """The accounts of each runner in the order of the file: the order they are tried in."""
+    found: dict[str, dict[str, SecretRef | Path]] = {runner: {} for runner in ACCOUNT_RUNNERS.values()}
+    for key, text in given.items():
+        base, dot, alias = key.partition(".")
+        if base not in ACCOUNT_RUNNERS:
+            raise _fail("accounts", key, "unknown key")
+        if dot and not ALIAS.fullmatch(alias):
+            raise _fail("accounts", key, "an account's alias is lowercase Latin letters, digits, _ and -")
+        runner = ACCOUNT_RUNNERS[base]
+        place = _sign_in(key, runner, text.strip())
+        if place in found[runner].values():
+            raise _fail("accounts", key, "names the same place as another account: each has a sign-in of its own")
+        found[runner][account_key(runner, alias)] = place
+    used = {assignment.provider for role in roles for assignment in role.presets.values()}
+    for base, runner in ACCOUNT_RUNNERS.items():
+        if runner in used and not found[runner]:
+            raise _fail("accounts", base, f"the key is required: a role has a {NAMES[runner]} preset")
+    return Accounts(**found)
 
 
 def _checked_dependencies(roles: tuple[Role, ...]) -> None:

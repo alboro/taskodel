@@ -309,10 +309,13 @@ def start_gate(state: State, run: Run, board: Board, strategy: Strategy) -> Run 
 def resume(state: State, run: Run, board: Board, available: Availability, stage: str, prompt: str) -> Run | str:
     """Go on with the agent's session in *stage*, told *prompt*; a string — why it cannot."""
     record = run.record
-    # Under the account it began with while that one can go on: the session lies on this machine, any of them can.
-    access = available.access(record.provider, record.account)
+    # Under the account of the run while that one can. Claude's sessions lie on this machine, and any of its accounts
+    # can go on with one; Codex's lie in the profile of each account.
+    access = available.access(record.provider, record.account_key)
     if access is None:
         return available.why_not(record.provider)
+    if record.provider == "codex" and access.account not in (None, record.account_key):
+        return f"its session lies in the profile of {runners.account_name(record.account_key)}, which cannot run now"
     session = record.session or codex_session(board.logs / record.log)
     if session is None:
         return "do not know which session to go on with"

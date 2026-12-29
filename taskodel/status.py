@@ -57,11 +57,11 @@ def _subscription_line(use: activity.SubscriptionUse, account: str) -> str:
     return f"{runners.account_name(account)} subscription: " + ", ".join(_subscription_parts(use))
 
 
-def _codex_use_line(seen: activity.CodexUse, moment: float) -> str | None:
-    """Codex's windows as its last session saw them; ``None`` — every one of them has reset since."""
+def _codex_use_line(account: str, seen: activity.CodexUse, moment: float) -> str | None:
+    """The windows of a Codex account as its last session saw them; ``None`` — every one of them has reset since."""
     parts = _subscription_parts(seen.use, since=moment)
     when = f"{datetime.fromtimestamp(seen.seen_at):%d.%m %H:%M}"
-    return f"Codex subscription (as of its session {when}): " + ", ".join(parts) if parts else None
+    return f"{runners.account_name(account)} subscription (as of its session {when}): " + ", ".join(parts) if parts else None
 
 
 def _limits_line(accounts: list[str], limits: Mapping[str, activity.LimitHit]) -> str:
@@ -85,7 +85,7 @@ def _since(iso: str) -> str:
 
 
 def _run_name(record: RunRecord) -> str:
-    under = f", under {runners.account_name(record.account_key)}" if record.account_key != record.provider else ""
+    under = f", under {runners.account_name(record.account_key)}" if runners.alias_of(record.account_key) else ""
     return f"{record.place}, task {record.label} ({record.provider} {record.model}/{record.effort}{under})"
 
 
@@ -127,13 +127,13 @@ def _waiting_reason(
     board: Board, assignment: runners.Assignment, limits: Mapping[str, activity.LimitHit],
     ready: Mapping[str, runners.Readiness],
 ) -> str:
-    """Why a task does not go to its role's own preset under the main account now, or ``""``; as the daemon
-    chooses, but with no probe."""
+    """Why a task does not go to its role's own preset under its runner's first account now, or ``""``; as the
+    daemon chooses, but with no probe."""
     presets = [preset for preset in (assignment, assignment.standby) if preset is not None]
     accounts = [account for preset in presets for account in board.accounts.of(preset.provider)]
     for account in accounts:
         if limit_of(limits, account) is None and ready[account].access:
-            return "" if account == assignment.provider else f"goes to {runners.account_name(account)}"
+            return "" if account == accounts[0] else f"goes to {runners.account_name(account)}"
     spent = [hit for account in accounts if (hit := limit_of(limits, account)) is not None]
     if spent:
         first = min(spent, key=lambda hit: hit.resets_at)
@@ -272,9 +272,11 @@ def status_lines(
         lines.append(_lanes_line(board))
     moment = time.time()
     limits = active_limits(state.limits, moment)
-    codex_seen = activity.codex_use(board.accounts.codex_home) if "codex" in providers else None
-    if codex_seen is not None and "codex" not in limits and (learned := codex_seen.limit(moment)):
-        limits["codex"] = learned
+    codex_seen = {account: seen for account in accounts
+                  if (seen := activity.codex_use(board.accounts.codex.get(account))) is not None}
+    for account, seen in codex_seen.items():
+        if account not in limits and (learned := seen.limit(moment)):
+            limits[account] = learned
     lines.append(_limits_line(accounts, limits))
 
     held = held_lanes(board, state.runs)
@@ -358,8 +360,7 @@ def status_lines(
 
     if use is not None:
         lines.append(_subscription_line(use, used_by))
-    if codex_seen is not None and (codex_line := _codex_use_line(codex_seen, moment)):
-        lines.append(codex_line)
+    lines.extend(line for account, seen in codex_seen.items() if (line := _codex_use_line(account, seen, moment)))
 
     ahead = unpushed(board.project_dir, board.remote, board.branch)
     if ahead:

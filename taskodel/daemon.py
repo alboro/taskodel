@@ -11,7 +11,7 @@ else. The run holds its lane's lock (``locks.py``) until it exits, even when the
 stopped or restarted. A task that did not change in its run is skipped until somebody
 changes it, also across restarts (``state.json``). A run that ran out of its runner's
 subscription is not the task's fault: the runner rests until its window resets, and the
-role plays under a spare account or on its preset of the other runner meanwhile. Nor is a run that could not reach
+role plays under the runner's next account or on its preset of the other runner meanwhile. Nor is a run that could not reach
 its runner's API (no network, a server error): the runner rests ``OUTAGE_REST_SECONDS``. Nor
 is a run its runner broke in any other words: the runner rests, longer after each break in a
 row, and the task stays in the queue. A role
