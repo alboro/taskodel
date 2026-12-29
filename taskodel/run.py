@@ -24,12 +24,10 @@ from pathlib import Path
 from . import activity, host, runners, say
 from .limits import break_words, limit_message, remember_limit, reset_time, with_reset
 from .settings import Board, Role
-from .state import RunRecord, State, now
+from .state import AGENT, RunRecord, State, now
 from .strategy import Strategy, Task
 
 NOT_A_FILE_NAME = re.compile(r"[^\w.\-]")
-#: What the agent of a run does first; the test gate's stages follow it (``gate.py``).
-AGENT = "agent"
 #: How many runs of a task in a row may break after their agent had begun to work; then the task is skipped.
 BREAKS_WITH_WORK = 3
 

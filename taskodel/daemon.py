@@ -59,13 +59,13 @@ def runnable_job(
     """The first task in the order of ``queue.queue``, that one of its role's runners can take now.
 
     Only the roles of *lane*, when it is given; a task one of the runs *running* is busy with is passed over.
-    So is one that depends on a task whose gate has not spoken yet.
+    So is one that must wait for the gate of another (``queue.waits_for_gate_of``).
     A task that names its own model waits for that model while the role's next tasks go on. *cut*: the
     tasks whose last run ended on a limit midway (label → its runner).
     """
     available = Availability(board, limits if limits is not None else {}, readiness)
     for role, task in queue.queue(board, strategy, stuck, lane):
-        if in_flight(task, running) or queue.not_through_the_gate(board, role, task, running):
+        if in_flight(task, running) or queue.waits_for_gate_of(board, role, task, running):
             continue
         usual = assignments[role.key]
         wanted = queue.assignment(board, role, task, usual)

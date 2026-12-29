@@ -558,10 +558,12 @@ has moved its task on, the role's lane takes the next task, and the tests run be
 - **Red.** A fix changes the code, so it goes in the role's lane: the run waits for the
   agent there to end and goes before any new task. The session is told that others have
   worked in the tree since.
-- **One at a time.** The gate takes one run, from its first gate to its end, in the order
-  the runs came: what one has committed lies under the next one's commit. The others wait
-  for it, and the role's lane goes on without them. `status` names those who wait and what
-  for; a daemon that starts again goes on with them.
+- **One at a time.** From a run's first gate to its end its role takes no other task: the
+  commit under test stays the last one, and can be amended or taken back. The lane has the
+  tasks of its other roles meanwhile, so a gate's lane is of use to a role that shares its
+  own with others (a reviewer beside an implementer). `status` says who waits for whose
+  gate. Roles of different lanes may name one `gate_lane`: their runs pass it one by one, in
+  the order they came. A daemon that starts again goes on with the runs that wait.
 - **Dependencies.** A task at the gate is not `done` for the tasks that depend on it: a red
   gate may send it back. They wait until its run has ended.
 

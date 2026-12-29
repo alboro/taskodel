@@ -153,7 +153,7 @@ def _what_comes_next(
     for role, task in queue.queue(board, strategy, stuck):
         if in_flight(task, running):
             continue
-        gated = queue.not_through_the_gate(board, role, task, running)
+        gated = queue.waits_for_gate_of(board, role, task, running)
         reason = (f"waits for the test gate of {', '.join(record.label for record in gated)}" if gated else
                   _waiting_reason(queue.assignment(board, role, task, assignments[role.key]), limits, ready))
         waiting.append(f"{task.place}/{task.name}" + (f" ({reason})" if reason else ""))

@@ -7,9 +7,10 @@ A role with ``gate_lane`` in ``taskodel.ini`` has its gate run there. The run ch
 agent works in the lane of its role; the gate, and the session that pushes after a green one, go in the gate's
 lane; a session that fixes or sends back changes the code, so it goes in the role's lane again.
 
-The gate takes one run at a time, from its gate to its end, in the order the runs came: what a run has
-committed lies under the next one's commit, and a gate over a commit known to be red would tell nothing. So a
-run may have to wait: for the gate (``GATE_QUEUE``), or, with the gate red, for its role's lane
+The gate takes one run at a time, from its gate to its end, and the role takes no other task meanwhile
+(``queue.waits_for_gate_of``): the commit under test stays the last one, so it can be amended or taken back. The
+role's lane has the tasks of its other roles. Roles of different lanes may share a gate, and then a run may come
+to it while it is busy: it waits (``GATE_QUEUE``). With the gate red a run may have to wait for its role's lane
 (``LANE_QUEUE``). A run that waits holds no lock and has no process: ``state.json`` keeps it, over a restart too.
 """
 

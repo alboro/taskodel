@@ -16,6 +16,8 @@ from .settings import DEFAULT_LANE
 from .strategy import Strategy, StrategyError
 
 STATE = "state.json"
+#: What the agent of a run does first; the test gate's stages follow it (``gate.py``).
+AGENT = "agent"
 #: What a run does while it waits (``gate_lane.py``): for the gate, and, with the gate red, for its role's lane.
 GATE_QUEUE, LANE_QUEUE = "gate_queue", "lane_queue"
 

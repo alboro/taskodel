@@ -167,8 +167,9 @@ def test_a_red_gate_waits_for_the_lane_and_goes_before_a_new_task(going, project
         _nothing,
     )
 
+    # The reviewer leaves 301 alone until 300 is through: its commit would lie above the one under test.
     assert seen == [["reviewer 300"], ["gate 300", "realizator 301"], [], [], ["fix 300"],
-                    ["gate 300", "reviewer 301"], ["green 300"], []]
+                    ["gate 300", "realizator 302"], ["green 300"], []]
     assert "Look at `git log` and `git status` first." in going.prompts["fix 300"]
     assert f"(the gate tested `{1:040x}`)" in going.prompts["fix 300"]
     assert f"`{2:040x}`" in going.prompts["green 300"]  # the commit with the fix, not the first one
@@ -192,27 +193,70 @@ def test_a_gate_that_stays_red_sends_the_task_back_in_the_lane_of_the_role(going
     assert going.saved.returns == {"300": 1} and going.saved.runs == []
 
 
-# One run at the gate, from its first gate to its end: what it has committed lies under the next one's commit.
-def test_the_runs_pass_the_gate_one_by_one_in_the_order_they_came(going, project, capsys):
-    for number in (300, 301, 302):
+# What it would commit meanwhile would lie above the commit under test, which then could not be amended.
+def test_a_role_takes_no_other_task_until_its_gate_is_free(going, project, status, settings):
+    for number in (300, 301):
         project.task("4-review", f"{number}-a.md")
+    shown = []
+
+    def look():
+        board = project.board()
+        shown.extend(status.status_lines(board, project.strategy(board), settings.assignments(board),
+                                         project.dir / "agent.plist"))
 
     seen = going.serve(
         lambda: going.end("reviewer 300", to="5-done"),
-        lambda: going.end("reviewer 301", to="5-done"),
-        lambda: going.end("reviewer 302", to="5-done"),
-        lambda: going.end("gate 300", 1),   # the lane is free: 300 is fixed at once, and nobody takes its gate
-        lambda: going.end("fix 300"),
+        look,
         lambda: going.end("gate 300"),
         lambda: going.end("green 300"),
-        lambda: going.end("gate 301"),
-        lambda: going.end("green 301"),
         _nothing,
     )
 
-    assert seen == [["reviewer 300"], ["gate 300", "reviewer 301"], ["reviewer 302"], [], ["fix 300"], ["gate 300"],
-                    ["green 300"], ["gate 301"], ["green 301"], ["gate 302"], []]
-    assert capsys.readouterr().out.count("waits for the test gate: it is busy with another task") == 2
+    assert seen == [["reviewer 300"], ["gate 300"], [], ["green 300"], ["reviewer 301"], []]
+    assert "Next in the queue: 4-review/301-a.md (waits for the test gate of 300)" in shown
+
+
+#: Two roles of different lanes that share a gate: the planner's work passes it too.
+SHARED_INI = LANE_INI.replace("lane = plan\n", "lane = plan\ngate = make check\ngate_lane = gate\n")
+
+
+def test_roles_that_share_a_gate_pass_it_one_by_one(going, project, capsys):
+    project.write_ini(SHARED_INI)
+    project.task("4-review", "300-a.md")
+    project.task("2-plan", "301-b.md")
+
+    seen = going.serve(
+        lambda: going.end("reviewer 300", to="5-done"),
+        lambda: going.end("planner 301", to="1-spec") or going.end("gate 300", 1),
+        lambda: going.end("fix 300"),
+        lambda: going.end("gate 300"),
+        lambda: going.end("green 300"),
+        _nothing,
+    )
+
+    # 301 went back, so it has no gate. The gate of 300 is its own again after the fix.
+    assert seen == [["reviewer 300", "planner 301"], ["gate 300"], ["fix 300"], ["gate 300"], ["green 300"], [], []]
+    assert "waits for the test gate" not in capsys.readouterr().out
+
+
+def test_a_run_that_comes_to_a_busy_gate_waits_for_its_turn(going, project, capsys):
+    project.write_ini(SHARED_INI)
+    project.task("4-review", "300-a.md")
+    project.task("2-plan", "301-b.md")
+
+    seen = going.serve(
+        lambda: going.end("reviewer 300", to="5-done"),
+        lambda: going.end("planner 301", to="3-code"),
+        lambda: going.end("gate 300", 1),
+        lambda: going.end("fix 300"),       # 300 goes back to its gate before 301 gets it
+        lambda: going.end("gate 300"),
+        lambda: going.end("green 300"),
+        _nothing,
+    )
+
+    assert seen == [["reviewer 300", "planner 301"], ["gate 300"], [], ["fix 300"], ["gate 300"], ["green 300"],
+                    ["gate 301"], []]
+    assert capsys.readouterr().out.count("waits for the test gate: it is busy with another task") == 1
 
 
 # «Done» means it has passed: a red gate may still send the task back.
@@ -243,8 +287,9 @@ def test_a_task_that_depends_on_one_at_the_gate_waits_for_it(going, project, sta
 
 
 def test_status_names_the_runs_that_wait(going, project, status, settings):
-    for number in (300, 301):
-        project.task("4-review", f"{number}-a.md")
+    project.write_ini(SHARED_INI)
+    project.task("4-review", "300-a.md")
+    project.task("2-plan", "301-a.md")
     project.task("3-code", "302-b.md", plan=True)
     shown = []
 
@@ -255,7 +300,7 @@ def test_status_names_the_runs_that_wait(going, project, status, settings):
 
     going.serve(
         lambda: going.end("reviewer 300", to="5-done"),
-        lambda: going.end("reviewer 301", to="5-done"),
+        lambda: going.end("planner 301", to="3-code"),
         look,
         lambda: going.end("gate 300", 1),
         look,
@@ -264,22 +309,23 @@ def test_status_names_the_runs_that_wait(going, project, status, settings):
     assert [line.split(", going")[0] for line in shown[0]] == [
         "Run: 3-code, task 302 (claude sonnet/high)",
         "Run: 4-review, task 300 (claude opus/high), test gate",
-        "Run: 4-review, task 301 (claude opus/high), waiting for the test gate",
+        "Run: 2-plan, task 301 (claude opus/xhigh), waiting for the test gate",
     ]
     assert [line.split(", going")[0] for line in shown[1]] == [
         "Run: 3-code, task 302 (claude sonnet/high)",
         "Run: 4-review, task 300 (claude opus/high), the test gate is red, waiting for the lane of its role",
-        "Run: 4-review, task 301 (claude opus/high), waiting for the test gate",
+        "Run: 2-plan, task 301 (claude opus/xhigh), waiting for the test gate",
     ]
 
 
 def test_a_daemon_started_again_goes_on_with_the_runs_that_wait(going, project, capsys):
-    for number in (300, 301):
-        project.task("4-review", f"{number}-a.md")
+    project.write_ini(SHARED_INI)
+    project.task("4-review", "300-a.md")
+    project.task("2-plan", "301-a.md")
     project.task("3-code", "302-b.md", plan=True)
     going.serve(
         lambda: going.end("reviewer 300", to="5-done"),
-        lambda: going.end("reviewer 301", to="5-done"),
+        lambda: going.end("planner 301", to="3-code"),
         lambda: going.end("gate 300", 1),
         _nothing,
     )
@@ -298,19 +344,20 @@ def test_a_daemon_started_again_goes_on_with_the_runs_that_wait(going, project, 
 
 
 def test_a_task_taken_away_while_its_run_waits_has_no_gate(going, project):
-    for number in (300, 301):
-        project.task("4-review", f"{number}-a.md")
+    project.write_ini(SHARED_INI)
+    project.task("4-review", "300-a.md")
+    project.task("2-plan", "301-a.md")
 
     seen = going.serve(
         lambda: going.end("reviewer 300", to="5-done"),
-        lambda: going.end("reviewer 301", to="5-done"),
-        lambda: (project.tasks / "5-done" / "301-a.md").rename(project.tasks / "0-backlog" / "301-a.md"),
+        lambda: going.end("planner 301", to="3-code"),
+        lambda: (project.tasks / "3-code" / "301-a.md").rename(project.tasks / "0-backlog" / "301-a.md"),
         lambda: going.end("gate 300"),
         lambda: going.end("green 300"),
         _nothing,
     )
 
-    assert seen == [["reviewer 300"], ["gate 300", "reviewer 301"], [], [], ["green 300"], [], []]
+    assert seen == [["reviewer 300", "planner 301"], ["gate 300"], [], [], ["green 300"], [], []]
     assert going.saved.runs == []
 
 
@@ -320,15 +367,14 @@ def backlog(project):
 
 
 def test_a_task_of_an_unfinished_epic_with_no_gate_does_not_wait_for_one(going, project):
-    project.task("4-review", "300-a.md")
     for number in (301, 302):
         project.headed("4-review", f"{number}-e.md", "depends_on: []\nepic: fast")
 
-    seen = going.serve(lambda: going.end("reviewer 300", to="5-done"), lambda: going.end("reviewer 301", to="5-done"),
+    seen = going.serve(lambda: going.end("reviewer 301", to="5-done"), lambda: going.end("reviewer 302", to="5-done"),
                        _nothing)
 
-    assert seen == [["reviewer 300"], ["gate 300", "reviewer 301"], ["reviewer 302"], []]
-    assert [record.label for record in going.saved.runs] == ["300", "302"]
+    # 301 is a part of the epic, and the role has no gate for a part; 302 is its last task and has the whole one.
+    assert seen == [["reviewer 301"], ["reviewer 302"], ["gate 302"], []]
 
 
 def test_once_takes_one_task_through_its_gate(gate, going, project, monkeypatch):

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 from .runners import Assignment
 from .settings import Board, Role
-from .state import RunRecord
+from .state import AGENT, RunRecord
 from .strategy import Strategy, Task
 
 
@@ -34,17 +34,21 @@ def missing_dependencies(board: Board, strategy: Strategy, role: Role, task: Tas
     return tuple(number for number in task.depends_on if not dependencies_reached(board, strategy, number, target))
 
 
-def not_through_the_gate(board: Board, role: Role, task: Task, running: Sequence[RunRecord]) -> tuple[RunRecord, ...]:
-    """The runs whose gate *role* waits for before it takes *task*.
+def waits_for_gate_of(board: Board, role: Role, task: Task, running: Sequence[RunRecord]) -> tuple[RunRecord, ...]:
+    """The runs whose gate must speak before *role* takes *task*.
 
-    A task whose agent has moved it on is not there yet while its gate has not spoken: a red one may send it
-    back. So whoever depends on it still counts it as lying in the place of the role that plays it.
+    - The run at the lane of the role's own gate: what the role would commit now would lie above the commit
+      under test, and that one could no longer be amended or taken back.
+    - The run of a task *task* depends on. Its agent has moved it on, but a red gate may send it back: while the
+      gate has not spoken it counts as lying in the place of the role that plays it.
     """
-    if not role.deps_reached:
-        return ()
-    target = board.stages.index(role.deps_reached)
-    return tuple(record for record in running if record.gate and record.number in task.depends_on
-                 and record.role in board.stages and board.stages.index(record.role) < target)
+    target = board.stages.index(role.deps_reached) if role.deps_reached else 0
+    return tuple(
+        record for record in running
+        if (role.gate_lane and record.gate_lane == role.gate_lane and record.stage != AGENT)
+        or (record.gate and record.number in task.depends_on
+            and record.role in board.stages and board.stages.index(record.role) < target)
+    )
 
 
 @dataclass(frozen=True)
