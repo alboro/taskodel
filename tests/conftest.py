@@ -93,6 +93,32 @@ def launchd():
 
 
 @pytest.fixture
+def program():
+    return _module("program")
+
+
+@pytest.fixture
+def systemd():
+    return _module("systemd")
+
+
+@pytest.fixture
+def host():
+    return _module("host")
+
+
+@pytest.fixture(autouse=True)
+def mac(host, monkeypatch):
+    """The machine is a Mac, wherever the tests run; a test of Linux says so (``linux``)."""
+    monkeypatch.setattr(host, "SYSTEM", "darwin")
+
+
+@pytest.fixture
+def linux(mac, host, monkeypatch):
+    monkeypatch.setattr(host, "SYSTEM", "linux")
+
+
+@pytest.fixture
 def check():
     return _module("check")
 

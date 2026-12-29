@@ -13,7 +13,7 @@ from pathlib import Path
 from . import runners
 from .activity import LimitHit
 from .settings import DEFAULT_LANE
-from .strategy import Strategy
+from .strategy import Strategy, StrategyError
 
 STATE = "state.json"
 
@@ -146,4 +146,7 @@ def save_state(logs: Path, state: State) -> None:
 
 def stuck_to_keep(stuck: dict[str, str], strategy: Strategy) -> dict[str, str]:
     """The skipped tasks for the state file: those still unchanged since their run."""
-    return {key: fingerprint for key, fingerprint in stuck.items() if strategy.fingerprint(key) == fingerprint}
+    try:
+        return {key: fingerprint for key, fingerprint in stuck.items() if strategy.fingerprint(key) == fingerprint}
+    except StrategyError:  # the board has not been read yet: nobody knows whether they changed
+        return dict(stuck)

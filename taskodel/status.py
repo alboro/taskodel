@@ -12,7 +12,7 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from . import activity, board_command, gate, old_lines, queue, runners
+from . import activity, board_command, gate, keeper, old_lines, queue, runners
 from .daemon import in_flight
 from .limits import active_limits, break_words, reset_time
 from .locks import DAEMON_LOCK, held_lanes, is_held
@@ -251,11 +251,8 @@ def status_lines(
         assignments = state.assignments or assignments
     else:
         lines.append("Daemon: not running")
-    lines.append(
-        "launchd: on — the daemon comes back after a crash and at login"
-        if agent_file.exists()
-        else "launchd: off"
-    )
+    kept = "on — the daemon comes back after a crash and at login" if agent_file.exists() else "off"
+    lines.append(f"{keeper.of_this_machine().NAME}: {kept}")
     providers = dict.fromkeys(assignment.provider for assignment in assignments.values())
     for assignment in assignments.values():
         if assignment.standby is not None:

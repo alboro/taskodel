@@ -27,9 +27,8 @@ five keys of the task's header (see «The folders strategy»). The example rules
 
 ## Requirements
 
-- macOS: `launchd` keeps the daemon running, the secret lives in the keychain, and the
-  Mac does not sleep while a run is going (`caffeinate`).
-- Python 3.9 or newer; the system `/usr/bin/python3` is enough. No third-party
+- macOS or Linux (see «Linux» below for what differs).
+- Python 3.9 or newer; on macOS the system `/usr/bin/python3` is enough. No third-party
   libraries; `pytest` is needed only for Taskodel's own tests.
 - The Claude Code and/or Codex CLI: whichever plays the project's roles.
 
@@ -80,7 +79,7 @@ board-stop:
 Then `make board-start realizator=codex` switches the daemon on with the `codex` preset
 for the `realizator` role: a make variable reaches the environment, and Taskodel reads
 it as `--realizator=codex`. The choice survives a restart, since it is written into the
-launchd job. The next `make board-start` without variables brings the defaults back.
+launchd job (or the systemd unit). The next `make board-start` without variables brings the defaults back.
 
 ## Commands
 
@@ -92,10 +91,10 @@ current folder; without a command, it is `run`.
 | `status` | what the daemon is busy with, what comes next, which tasks other tasks block (and how far those must come), what waits for the owner, what is not pushed |
 | `check` | whether the settings are complete: the rules files are there, and each role the daemon runs has its section in the rules |
 | `init` | `check`, and then asks the strategy to make its structure (for folders: the folders, each with a `.gitkeep`); never overwrites what is there |
-| `start` | `check`, then switch the daemon on in launchd: it comes back after a crash and at login |
+| `start` | `check`, then switch the daemon on in launchd (on Linux, in systemd): it comes back after a crash and at login |
 | `stop` | switch it off until the next `start`; the runs already started finish |
 | `run` | the daemon in this terminal, until Ctrl-C; `--once`: one task, wait for its run (the gate's stages too); `--interval N`: seconds between looks at the board (60) |
-| `pin` | store the Claude token in the keychain |
+| `pin` | store the Claude token where `claude_token` says: in the keychain or in a file |
 | `codex-login` | sign in to ChatGPT in the board's Codex profile |
 | `migrate` | show how the board's task files get the properties header in place of their four old lines; `--write` rewrites them (see «Moving a board to the header» below) |
 
@@ -115,7 +114,7 @@ the name of the place where a secret lives.
 | Key | Meaning | Required |
 |---|---|---|
 | `project` | the project's name: the launchd label `local.<project>.board-daemon`, the first line of `status`; Latin letters, digits, `.`, `_`, `-` | yes |
-| `strategy` | where the tasks come from: `folders`, or the path of the project's own `.py` file from the project's root | no, `folders` by default |
+| `strategy` | where the tasks come from: `folders`, or the path of the project's own strategy, a `.py` file or a program in any language; from the project's root, `~` is expanded | no, `folders` by default |
 | `rules` | the rules files a run reads, in this order, comma-separated; from the project's root, `~` is expanded | yes |
 | `logs` | run logs, the daemon's state and its locks; from the project's root, `~` is expanded | yes |
 | `branch` | the branch on which `status` counts unpushed commits, and the one an agent is told to push once its role's gate is green | yes |
@@ -140,7 +139,7 @@ restart of a daemon.
 
 | Key | Meaning | Required |
 |---|---|---|
-| `claude_token` | where the Claude token lives: `keychain:<keychain item>` or `env:<VARIABLE>` (a machine without a keychain) | if any role has a Claude preset |
+| `claude_token` | where the Claude token lives: `keychain:<keychain item>` (macOS), `file:<path>` (any system: a file only you can read, its path absolute or with `~`; `pin` writes it) or `env:<VARIABLE>` (for `run`: a daemon that `start` switched on does not have your shell's variables) | if any role has a Claude preset |
 | `codex_home` | the board's own Codex profile: a path, absolute or with `~` | if any role has a Codex preset |
 
 A runner that no role uses has no entry in `[accounts]`: `status` says nothing about it
@@ -286,9 +285,65 @@ writes into a task file are Russian, the language of the boards that had those l
 ## A project's own strategy
 
 Tasks may live somewhere other than folders: in a tracker, on an online board. Then
-`[board]` says `strategy = <path to a .py file>`, and a section named after that same
-path holds the strategy's settings (any keys; Taskodel does not read them). The file
-defines a function `make_strategy`:
+`[board]` names the project's own strategy, `strategy = <path>`, and a section named
+after that same path holds its settings (any keys; Taskodel does not read them). It is
+either a program in any language, or a Python file that Taskodel loads.
+
+How an agent reads its task and moves it on is not the strategy's matter: the rules of
+the project tell it (a command, a tracker's own tool).
+
+### A program in any language
+
+Any path that does not end in `.py` is a program: an executable file, in sh, for Node,
+compiled, whatever the machine runs. Taskodel runs it in the project's root with one of
+three words and reads the JSON it prints:
+
+| Command | What it prints or does |
+|---|---|
+| `<program> tasks` | the whole board: `{"tasks": [{"key": "T-12", "place": "planner"}]}` |
+| `<program> move <number> <place>` | puts the task with this number into the place (a role key, `backlog` or `done`); what it prints is not read. The test gate asks for it |
+| `<program> prepare` | makes the place where the tasks are kept: `{"made": ["board.json"]}`, or nothing; `init` asks for it |
+
+A program that does not know a word ends with the code `64`; only `tasks` is required.
+Another code but `0` is a failure, and the last line of its stderr is what Taskodel
+shows. Each key of the section comes to the program as the environment variable
+`STRATEGY_<KEY>`, in capitals, and the role keys, in the order of the board and with
+spaces between them, as `TASKODEL_ROLES`.
+
+A task has these fields; `key` and `place` are required, and `null` is the same as no
+field:
+
+| Field | What it says |
+|---|---|
+| `key` | the task's key, its own among all |
+| `place` | where it lies: a role key, `backlog` or `done` |
+| `number` | its number, a whole one. By it the others name it in `depends_on`, the test gate follows it and `move` moves it; give one to every task you can |
+| `label`, `name` | what logs and `status` call it: `label` is short (the number, or the key, without it), `name` is for `status` (without it, the label) |
+| `column` | what the tracker calls the place, for `status` and the names of the logs; without it, `place` |
+| `locator` | what the agent gets as «your task»: a link, say; without it, the key |
+| `sections` | the headings of its text, for `needs_section` |
+| `fingerprint` | any value that changes with every edit of the task: the time of its last change will do. A move and a change of any other field are noticed without it |
+| `depends_on`, `waits_for_owner`, `priority`, `models`, `epic` | as in the header of a task file: `[7, 9]`, `"what exactly"`, `"raised"` or `"low"`, `{"reviewer": "fable"}`, `"fast-tests"` |
+| `fault` | what is wrong with the task: nobody takes it, and `status` names it with these words |
+
+The roles take their tasks in the order of the list, the `raised` ones first. List the
+finished tasks too: whether a dependency is reached, how much of an epic is done and
+where a run has moved its task are looked up there. If they are too many, those of the
+last weeks and those the others depend on are enough.
+
+One answer to `tasks` serves a whole look at the board: the daemon asks for it once in
+`--interval` seconds, so a tracker gets a request a minute. When the program fails, has
+no answer in a minute or makes a slip in it (an unknown field, a wrong value: the message
+names the task and the field), the daemon says so in its log, takes no new task and asks
+again at its next look; the runs that are going go on, and one that has ended is judged
+once the board is read.
+
+`examples/strategy.sh` keeps the tasks in the issues of a GitHub repository, with `curl`
+and `jq`; `examples/strategy.js` keeps them in one JSON file, for Node.
+
+### A Python file
+
+The file defines a function `make_strategy`:
 
 ```python
 def make_strategy(settings, project_dir, roles): ...
@@ -327,9 +382,12 @@ agent has not sent back a task whose gate stays red, or when a session cannot go
 Without the method the daemon says in its log where the task should go, and a person
 moves it.
 
+An optional eighth, `refresh` (called as `refresh()`), looks at the board anew: the daemon
+calls it before each of its looks. A strategy that keeps what it has read between the
+questions reads it again there, and raises `taskodel.strategy.StrategyError` when it
+cannot: the daemon then waits for its next look, as with a program.
+
 When a strategy lacks an answer, `check` and every other command name the missing one.
-A strategy is code in Taskodel's language: a port to another language rewrites it,
-while `taskodel.ini` stays the same.
 
 ## How the daemon works
 
@@ -418,7 +476,8 @@ while `taskodel.ini` stays the same.
   by default; a run passes `-c project_doc_max_bytes=1048576`.
 - **Claude's output style** is `default`, not an explanatory one: blocks nobody reads
   spend the limit.
-- **The Mac does not sleep** while a run is going.
+- **The machine does not doze off** while a run is going (`caffeinate` on macOS,
+  `systemd-inhibit` on Linux). A person may still put it to sleep.
 - **Logs.** `<logs>/<time>-<place>-<label>.jsonl` is the output of each run,
   `<logs>/daemon.log` the daemon's log, `<logs>/state.json` the daemon's memory. A run
   with a gate adds `<run>.gate<N>.log` (the gate's output, its exit code beside it in
@@ -490,11 +549,29 @@ with it when it starts again: the gate writes its exit code to a file. `status` 
 what a run is at («test gate», «fix after the gate», «finishing after the gate»,
 «sending back after the gate») and the tasks the gate has sent back, with how many times.
 
+## Linux
+
+The board, the settings and the commands are the same. What differs:
+
+- **The token.** The keychain is macOS's own. On Linux write
+  `claude_token = file:~/.config/taskodel/<project>-claude-token` and run `pin`. The file
+  is made for its owner alone (`600`); a token that others may read is not used. The same
+  line works on macOS, so one `taskodel.ini` serves both.
+- **The daemon.** `start` writes a user unit of systemd,
+  `~/.config/systemd/user/local.<project>.board-daemon.service`, and `stop` takes it away;
+  a run that is going lives on, as on macOS. A user's units end when the user logs out,
+  the runs with them: on a server, `loginctl enable-linger <user>` once keeps them going
+  (`start` says so when it is off).
+- **Without systemd** (a container, another init) nothing keeps the daemon running for
+  you: `run` is the daemon itself, in the foreground, for whatever keeps programs running
+  there. In a container it can be the main process, with the token in a variable
+  (`claude_token = env:<VARIABLE>`).
+
 ## Porting to another language
 
 The settings are not tied to Python: `taskodel.ini` is plain INI, and the meaning of
 every key is written here, not only in the code. A daemon in another language reads the
-same file. Only a project's own strategy is tied to the language.
+same file, and the same strategy, if it is a program.
 
 ## Tests
 

@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
-from . import activity, runners, say
+from . import activity, host, runners, say
 from .limits import break_words, limit_message, remember_limit, reset_time, with_reset
 from .settings import Board, Role
 from .state import RunRecord, State, now
@@ -96,14 +96,18 @@ class Run:
 
 
 def keep_awake(pid: int) -> None:
-    """The Mac does not doze off in the middle of a run; caffeinate ends with the process *pid*."""
+    """The machine does not doze off in the middle of a run, until the process *pid* ends."""
+    command = host.awake_command(pid)
     try:
         subprocess.Popen(
-            ["caffeinate", "-i", "-w", str(pid)], stdin=subprocess.DEVNULL,
+            command, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
         )
+    except FileNotFoundError:
+        if host.is_mac():  # a Linux without it (a container, a server) does not doze off by itself
+            say(f"no {command[0]}: the machine may fall asleep in the middle of a run")
     except OSError as error:
-        say(f"caffeinate: {error}")
+        say(f"{command[0]}: {error}")
 
 
 def start_agent(command: list[str], log: Path, board: Board, access: runners.Access, lock: int) -> subprocess.Popen:

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
 import sys
 import typing
@@ -20,10 +21,17 @@ ANSWERS = ("tasks", "where", "has_section", "fingerprint", "locator")
 PREPARE = "prepare"
 #: The method a strategy may have to put a task into another place (the test gate sends a task back).
 MOVE = "move"
+#: The method a strategy may have that looks at the board anew: the daemon calls it before each of its looks, a
+#: strategy that keeps what it has read between the questions reads it again.
+REFRESH = "refresh"
 #: The function a project's own strategy file defines to make its strategy.
 MAKER = "make_strategy"
 #: The module name a project's strategy file is loaded under.
 MODULE = "taskodel_project_strategy"
+
+
+class StrategyError(RuntimeError):
+    """The board cannot be read (or changed) now: a tracker does not answer, say. The daemon tries again later."""
 
 
 @dataclass(frozen=True)
@@ -60,7 +68,7 @@ class Task:
 
 
 class Strategy(typing.Protocol):
-    """The five answers the daemon asks of a source of tasks (and the optional ``prepare``)."""
+    """The five answers the daemon asks of a source of tasks, and three more a source may give."""
 
     def tasks(self, role: str) -> list[Task]:
         """The tasks of the role, in the order it takes them; those waiting for the owner too."""
@@ -82,11 +90,19 @@ class Strategy(typing.Protocol):
 
     # Optional: ``prepare() -> list[str]`` makes the strategy's structure and returns what it made.
     # Optional: ``move(number, place) -> None`` puts task *number* into *place* (a role key, ``backlog``, ``done``).
+    # Optional: ``refresh() -> None`` looks at the board anew; ``StrategyError`` — it cannot be read now.
 
 
 def has_heading(text: str, title: str) -> bool:
     """Whether the Markdown *text* has the section ``## <title>``; words may follow the title."""
     return re.search(rf"^## {re.escape(title)}(?!\S)", text, re.M) is not None
+
+
+def refresh(strategy: Strategy) -> None:
+    """Have *strategy* look at the board anew, if it keeps what it has read; ``StrategyError`` — it cannot now."""
+    again = getattr(strategy, REFRESH, None)
+    if callable(again):
+        again()
 
 
 def missing_answers(candidate: object) -> list[str]:
@@ -106,7 +122,7 @@ def _load_module(path: Path, label: str):
 
 
 def _own_strategy(board: Board) -> Strategy:
-    path = board.project_dir / board.strategy
+    path = board.project_dir / os.path.expanduser(board.strategy)
     if not path.is_file():
         raise SettingsError(f"{SETTINGS_FILE}: [board] strategy — no file {board.strategy}")
     maker = getattr(_load_module(path, board.strategy), MAKER, None)
@@ -121,11 +137,16 @@ def _own_strategy(board: Board) -> Strategy:
 
 
 def load_strategy(board: Board) -> Strategy:
-    """The strategy the board's settings name; ``folders`` or the project's own file."""
+    """The strategy the board's settings name: ``folders``, the project's own ``.py`` file or its program."""
+    roles = tuple(role.key for role in board.roles)
     if board.strategy == "folders":
         from . import folders
 
-        made = folders.make_strategy(board.strategy_settings, board.project_dir, tuple(role.key for role in board.roles))
+        made = folders.make_strategy(board.strategy_settings, board.project_dir, roles)
+    elif not board.strategy.endswith(".py"):
+        from . import program
+
+        made = program.make_strategy(board.strategy, board.strategy_settings, board.project_dir, roles)
     else:
         made = _own_strategy(board)
     missing = missing_answers(made)

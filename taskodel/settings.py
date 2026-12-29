@@ -259,8 +259,8 @@ def _checked_dependencies(roles: tuple[Role, ...]) -> None:
 
 def _strategy_name(given: Mapping[str, str]) -> str:
     name = given.get("strategy", DEFAULT_STRATEGY).strip()
-    if name != DEFAULT_STRATEGY and not name.endswith(".py"):
-        raise _fail("board", "strategy", f"needs {DEFAULT_STRATEGY} or the path of a .py file")
+    if not name or name in ("board", "accounts") or name.startswith(ROLE_SECTION):  # its section is named after it
+        raise _fail("board", "strategy", f"needs {DEFAULT_STRATEGY}, the path of a .py file or the path of a program")
     return name
 
 

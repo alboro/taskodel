@@ -6,10 +6,10 @@
     taskodel status        what the daemon does, what comes next, what waits for the owner
     taskodel check         is the board's settings complete: rules, a section for each role
     taskodel init          check the settings, then let the strategy make its structure (folders)
-    taskodel start         check, then switch the daemon on in launchd (it survives a crash and a login)
+    taskodel start         check, then switch the daemon on in launchd, on Linux in systemd (it survives a crash)
     taskodel stop          switch it off until ``start``; a started run finishes
     taskodel run           in the foreground, until Ctrl-C (``--once``: one task, wait for its run)
-    taskodel pin           store the Claude account's token in the keychain
+    taskodel pin           store the Claude account's token where the settings say: the keychain or a file
     taskodel codex-login   sign in to the board's own Codex profile
     taskodel migrate       show how the task files get the properties header for their old lines (``--write``: do it)
 
@@ -22,11 +22,12 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
-from . import check, daemon, launchd, migration, runners, settings, status
-from .settings import Role, SettingsError
-from .strategy import load_strategy
+from . import check, daemon, keeper, migration, runners, settings, status
+from .settings import Board, Role, SettingsError
+from .strategy import Strategy, StrategyError, load_strategy
 
 COMMANDS = ("run", "status", "check", "init", "start", "stop", "pin", "codex-login", "migrate")
 DEFAULT_COMMAND = "run"
@@ -81,9 +82,9 @@ def main(argv: list[str] | None = None) -> int:
             _parser((), COMMANDS).parse_args(argv)  # prints the help and exits; the roles' options need the settings
         return _refuse(error)
     args = _parser(board.queue_roles, COMMANDS).parse_args(argv)
-    agent = launchd.agent_file(board)
+    agent = keeper.of_this_machine().agent_file(board)
     if args.command == "stop":
-        return launchd.stop(board, agent)
+        return keeper.of_this_machine().stop(board, agent)
     if args.command == "pin":
         return runners.pin_claude(board.accounts.claude_token)
     if args.command == "codex-login":
@@ -91,9 +92,16 @@ def main(argv: list[str] | None = None) -> int:
     overrides = {role.key: value for role in board.queue_roles if (value := getattr(args, _option(role)))}
     try:
         assignments = settings.assignments(board, overrides)
-        strategy = load_strategy(board)
-    except SettingsError as error:
+        return _board_command(args, board, load_strategy(board), assignments, overrides, agent)
+    except (SettingsError, StrategyError) as error:
         return _refuse(error)
+
+
+def _board_command(
+    args: argparse.Namespace, board: Board, strategy: Strategy, assignments: Mapping[str, runners.Assignment],
+    overrides: Mapping[str, str], agent: Path,
+) -> int:
+    """The commands that look at the board's tasks."""
     if args.command == "status":
         lines = status.status_lines(board, strategy, assignments, agent)
         if sys.stdout.isatty() and not os.environ.get("NO_COLOR"):
@@ -112,5 +120,5 @@ def main(argv: list[str] | None = None) -> int:
         if found := check.problems(board, strategy):
             check.report(found)
             return 1
-        return launchd.start(board, agent, overrides)
+        return keeper.of_this_machine().start(board, agent, overrides)
     return daemon.serve(board, strategy, assignments, args.interval, args.once)

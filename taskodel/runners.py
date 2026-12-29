@@ -17,13 +17,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from . import board_command
+from . import board_command, host
 
 Provider = Literal["claude", "codex"]
 PROVIDERS = ("claude", "codex")
 #: How a runner is called in what the daemon says.
 NAMES = {"claude": "Claude", "codex": "Codex"}
-SECRET_KINDS = ("keychain", "env")
+SECRET_KINDS = ("keychain", "file", "env")
 TOKEN_SHAPE = re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}")
 CLAUDE_LOGIN_OVERRIDES = (
     "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
@@ -44,7 +44,7 @@ CODEX_PROJECT_DOC_MAX_BYTES = 1 << 20
 
 @dataclass(frozen=True)
 class SecretRef:
-    """Where a secret lies: ``keychain:<item>`` (macOS) or ``env:<VARIABLE>``. Never the secret itself."""
+    """Where a secret lies: ``keychain:<item>`` (macOS), ``file:<path>`` or ``env:<VARIABLE>``. Never the secret."""
 
     kind: str
     name: str
@@ -52,11 +52,19 @@ class SecretRef:
     @classmethod
     def parse(cls, text: str) -> SecretRef:
         kind, separator, name = text.partition(":")
-        if not separator or kind not in SECRET_KINDS or name.split() != [name]:
+        if not separator or kind not in SECRET_KINDS or name.split() != [name] or (
+            # From the project's root the file would soon be in its repository.
+            kind == "file" and not os.path.isabs(os.path.expanduser(name))
+        ):
             # The text is not echoed: someone may have pasted the secret itself.
-            raise ValueError("a secret is named keychain:<item> or env:<VARIABLE>, "
-                             "the secret itself is never in the file")
+            raise ValueError("a secret is named keychain:<item> (macOS), file:<path with ~ or an absolute one> or "
+                             "env:<VARIABLE>, the secret itself is never in the file")
         return cls(kind, name)
+
+    @property
+    def path(self) -> Path:
+        """The file of a ``file:`` secret."""
+        return Path(os.path.expanduser(self.name))
 
     def __str__(self) -> str:
         return f"{self.kind}:{self.name}"
@@ -168,10 +176,23 @@ def resume_command(assignment: Assignment, executable: str, session: str, prompt
     return _claude_print(assignment, executable, prompt) + ["--resume", session]
 
 
+def open_to_others(path: Path) -> bool:
+    """Whether anybody but its owner may read (or change) the file of a secret."""
+    try:
+        return bool(path.stat().st_mode & 0o077)
+    except OSError:
+        return False
+
+
 def secret(ref: SecretRef) -> str | None:
-    """The secret *ref* names, or ``None`` when it is not there."""
+    """The secret *ref* names, or ``None`` when it is not there, or lies in a file others may read."""
     if ref.kind == "env":
         return os.environ.get(ref.name) or None
+    if ref.kind == "file":
+        try:
+            return None if open_to_others(ref.path) else ref.path.read_text(encoding="utf-8").strip() or None
+        except (OSError, ValueError):
+            return None
     try:
         done = subprocess.run(
             ["security", "find-generic-password", "-a", getpass.getuser(), "-s", ref.name, "-w"],
@@ -187,25 +208,62 @@ def keychain_input(user: str, service: str, token: str) -> str:
     return f"add-generic-password -U -a {user} -s {service} -w {token}\n"
 
 
+def _to_keychain(ref: SecretRef, token: str) -> str:
+    """Store *token* in the keychain; what went wrong, or an empty string."""
+    done = subprocess.run(["security", "-i"], input=keychain_input(getpass.getuser(), ref.name, token),
+                          capture_output=True, text=True)
+    return "" if done.returncode == 0 and secret(ref) == token else done.stderr.strip() or "it holds another one"
+
+
+def _to_file(ref: SecretRef, token: str) -> str:
+    """Store *token* in the file only its owner may read; what went wrong, or an empty string."""
+    try:
+        ref.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with open(os.open(ref.path, os.O_WRONLY | os.O_CREAT, 0o600), "w", encoding="utf-8") as out:
+            os.fchmod(out.fileno(), 0o600)  # before the token is in it: the file may have been there, open to others
+            out.truncate()
+            out.write(f"{token}\n")
+    except OSError as error:
+        return str(error)
+    return ""
+
+
+#: What to write on a system without a keychain.
+NAME_A_FILE = "the keychain is macOS's own, name a file in taskodel.ini: claude_token = file:~/.config/taskodel/claude-token"
+
+
 def pin_claude(ref: SecretRef | None, read_token=getpass.getpass) -> int:
-    """Store the Claude token the board runs under in the keychain item the settings name."""
+    """Store the Claude token the board runs under where the settings say: in the keychain or in a file."""
     if ref is None:
         print("[accounts] has no claude_token — the board does not need Claude")
         return 1
-    if ref.kind != "keychain":
+    if ref.kind == "keychain" and not host.is_mac():
+        print(NAME_A_FILE)
+        return 1
+    if ref.kind == "env":
         print(f"the token comes from the environment ({ref.name}) — no pin is needed")
         return 1
     token = "".join(read_token("The token from claude setup-token (the input is hidden): ").split())
     if not TOKEN_SHAPE.fullmatch(token):
         print("this is not a token of claude setup-token (one begins with sk-ant-) — nothing is stored")
         return 1
-    done = subprocess.run(["security", "-i"], input=keychain_input(getpass.getuser(), ref.name, token),
-                          capture_output=True, text=True)
-    if done.returncode != 0 or secret(ref) != token:
-        print(f"the keychain did not take the token: {done.stderr.strip()}", file=sys.stderr)
+    where, store = ("keychain", _to_keychain) if ref.kind == "keychain" else ("file", _to_file)
+    if wrong := store(ref, token):
+        print(f"the {where} did not take the token: {wrong}", file=sys.stderr)
         return 1
-    print(f"the token is stored in the keychain ({ref.name}); Claude's runs will go under it")
+    print(f"the token is stored in the {where} ({ref.name}); Claude's runs will go under it")
     return 0
+
+
+def _no_token(ref: SecretRef) -> str:
+    """Why the token *ref* names is not there, and what to do."""
+    if ref.kind == "env":
+        return f"in the environment ({ref.name})"
+    if ref.kind == "file" and open_to_others(ref.path):
+        return f"in the file: others may read it — chmod 600 {ref.name}"
+    if ref.kind == "keychain" and not host.is_mac():
+        return f"in the keychain: {NAME_A_FILE}"
+    return f"in the {ref.kind} — {board_command('pin')}"
 
 
 def claude_environment(base: Mapping[str, str], token: str) -> dict[str, str]:
@@ -284,8 +342,6 @@ def check(provider: Provider, accounts: Accounts, *, identify: bool = False) -> 
         return Readiness("Claude: [accounts] has no claude_token")
     token = secret(ref)
     if token is None:
-        in_keychain = ref.kind == "keychain"
-        where = f"in the keychain — {board_command('pin')}" if in_keychain else f"in the environment ({ref.name})"
-        return Readiness(f"Claude: the board's token is not available {where}")
+        return Readiness(f"Claude: the board's token is not available {_no_token(ref)}")
     access = Access(executable, claude_environment(os.environ, token))
     return Readiness(claude_account(access) if identify else "Claude: the board's token is pinned", access)

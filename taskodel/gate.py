@@ -233,7 +233,8 @@ def put(board: Board, strategy: Strategy, record: RunRecord, place: str, why: st
     try:
         move(record.number, place)
     except Exception as error:  # the project's own strategy: whatever it raises, the daemon goes on
-        say(f"{where} — {why}; could not move it ({type(error).__name__}: {error})")
+        say(f"{where} — {why}; could not move it ({type(error).__name__}: {error}), "
+            f"move it to {place_title(board, place)} yourself")
         return False
     say(f"{where} — {why}; the daemon moved it back to {place_title(board, place)}")
     return True

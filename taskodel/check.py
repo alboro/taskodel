@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from .settings import Board
-from .strategy import PREPARE, Strategy, has_heading
+from .strategy import PREPARE, Strategy, StrategyError, has_heading, refresh
 
 
 def problems(board: Board, strategy: Strategy) -> list[str]:
@@ -14,9 +14,14 @@ def problems(board: Board, strategy: Strategy) -> list[str]:
 
     The strategy has answered every question by the time it is loaded (``load_strategy``),
     so what is left to check is the rules a run reads: each file is there, and each role a
-    daemon plays has its section in one of them. A role a person plays needs none.
+    daemon plays has its section in one of them. A role a person plays needs none. A strategy
+    that is a program is asked for the board too: only then is it known to answer.
     """
     found: list[str] = []
+    try:
+        refresh(strategy)
+    except StrategyError as error:
+        found.append(f"the board cannot be read: {error}")
     texts: list[str] = []
     for rule in board.rules:
         path = board.project_dir / rule

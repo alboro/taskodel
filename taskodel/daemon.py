@@ -38,7 +38,7 @@ from .run import (  # noqa: F401  (the tests find a run's pieces here too)
 )
 from .settings import Board
 from .state import RunRecord, State, load_state, now, save_state, stuck_to_keep
-from .strategy import Strategy, Task
+from .strategy import Strategy, StrategyError, Task, refresh
 
 
 def in_flight(task: Task, running: Sequence[RunRecord]) -> bool:
@@ -134,6 +134,29 @@ def _follow(runs: dict[str, Run], lane: str, run: Run | None) -> None:
         runs[lane] = run
 
 
+class Look:
+    """The daemon's looks at the board: each reads it anew. While it cannot be read, no run is started or judged."""
+
+    def __init__(self, strategy: Strategy) -> None:
+        self.strategy = strategy
+        #: Why the last look failed: said once, not every minute.
+        self.failure: str | None = None
+
+    def taken(self) -> bool:
+        """Look at the board; whether it was read."""
+        try:
+            refresh(self.strategy)
+        except StrategyError as error:
+            if str(error) != self.failure:
+                say(f"the board cannot be read, no task is taken until it can: {error}")
+            self.failure = str(error)
+            return False
+        if self.failure is not None:
+            say("the board is read again")
+        self.failure = None
+        return True
+
+
 def serve(
     board: Board, strategy: Strategy, assignments: Mapping[str, runners.Assignment], interval: int, once: bool,
 ) -> int:
@@ -142,7 +165,7 @@ def serve(
     if daemon_lock is None:
         say(f"the daemon is already running — what it is doing: {board_command('status')}")
         return 0
-    # launchd stops a job with SIGTERM: end the same way as Ctrl-C.
+    # launchd and systemd stop the daemon with SIGTERM: end the same way as Ctrl-C.
     previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
     state = load_state(logs)
     state.daemon_pid, state.daemon_started = os.getpid(), now()
@@ -151,20 +174,29 @@ def serve(
     #: Lane → the run this daemon started in it.
     runs: dict[str, Run] = {}
     last_failures: dict[runners.Provider, str] = {}
+    look = Look(strategy)
     try:
         while True:
             forget_reset_limits(state)
             readiness: dict[runners.Provider, runners.Readiness] = {}
             available = Availability(board, state.limits, readiness)
-            for lane, run in list(runs.items()):
-                if run.process.poll() is not None:
-                    _follow(runs, lane, _ended(state, runs.pop(lane), stuck, board, strategy, available))
-            for record in list(state.runs):
-                if record.lane not in runs and not is_held(logs, lane_lock(record.lane)):
-                    found = _unseen(state, record, board)
-                    if found is not None:
-                        _follow(runs, record.lane, _ended(state, found, stuck, board, strategy, available,
-                                                          watched=False))
+            # The stages that have ended are found before the look: a run moves its task before it ends, so the
+            # board that is read after its end tells whether it did.
+            ended = [lane for lane, run in runs.items() if run.process.poll() is not None]
+            unseen = [record for record in state.runs
+                      if record.lane not in runs and not is_held(logs, lane_lock(record.lane))]
+            if not look.taken():
+                save_state(logs, state)
+                if once:
+                    return 1
+                time.sleep(interval)
+                continue
+            for lane in ended:
+                _follow(runs, lane, _ended(state, runs.pop(lane), stuck, board, strategy, available))
+            for record in unseen:
+                found = _unseen(state, record, board)
+                if found is not None:
+                    _follow(runs, record.lane, _ended(state, found, stuck, board, strategy, available, watched=False))
             for lane in board.lanes:
                 # --once takes one task in all.
                 if (once and runs) or any(record.lane == lane for record in state.runs):
@@ -197,6 +229,8 @@ def serve(
                 for lane, run in list(runs.items()):
                     while run is not None:  # the whole run: its agent, and the gate's stages after it
                         run.process.wait()
+                        while not look.taken():
+                            time.sleep(interval)
                         run = _ended(state, run, stuck, board, strategy, available)
                         save_state(logs, state)
                     runs.pop(lane)

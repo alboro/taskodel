@@ -82,9 +82,9 @@ def test_the_command_runs_from_its_folder():
     assert script.read_text(encoding="utf-8").startswith("#!/usr/bin/env python3\n")
 
 
-def test_the_readme_explains_every_setting_and_the_strategy_contract(settings, folders, strategy):
+def test_the_readme_explains_every_setting_and_the_strategy_contract(settings, folders, strategy, program):
     readme = (REPO / "README.md").read_text(encoding="utf-8")
     names = (*settings.BOARD_KEYS, *settings.ACCOUNT_KEYS, *settings.ROLE_KEYS, *folders.KEYS,
-             *strategy.ANSWERS, "prepare", "move", "make_strategy")
+             *strategy.ANSWERS, "prepare", "move", "refresh", "make_strategy", *program.FORMS)
 
     assert [name for name in names if f"`{name}`" not in readme] == []
